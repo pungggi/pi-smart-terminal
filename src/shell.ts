@@ -21,16 +21,16 @@
 
 import { platform } from "node:os";
 
-import { detectShell, getShellType, isAvailable } from "./core.js";
+import { detectShell, getShellArgs, getShellType, isAvailable } from "./core.js";
 
 /** Env var that pins the shell (wins over config `defaultShell`). */
 export const SHELL_PIN_ENV = "PI_TERMINAL_SHELL";
 /** Resolved shell executable, exported for child processes / scripts. */
 export const SHELL_ENV = "PI_SHELL";
-/** Resolved dialect (`powershell` | `cmd` | `bash`), exported for scripts. */
+/** Resolved dialect (`powershell` | `cmd` | `nu` | `bash`), exported for scripts. */
 export const SHELL_TYPE_ENV = "PI_SHELL_TYPE";
 
-export type ShellType = "powershell" | "cmd" | "bash";
+export type ShellType = "powershell" | "cmd" | "nu" | "bash";
 export type ShellSource = "env" | "config" | "detected";
 
 export interface ResolvedShell {
@@ -79,7 +79,7 @@ function validateShell(name: string, origin: string, probe: (exe: string) => boo
 	const where = origin === "env" ? `${SHELL_PIN_ENV}="${name}"` : `defaultShell "${name}"`;
 	throw new Error(
 		`No such shell: ${where}. Pass an absolute path (e.g. C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe) ` +
-			`or a name on PATH ("pwsh", "powershell", "cmd", "bash"), or remove the override to auto-detect ` +
+			`or a name on PATH ("pwsh", "powershell", "cmd", "bash", "nu"), or remove the override to auto-detect ` +
 			`(this machine would pick ${detected}).`,
 	);
 }
@@ -146,9 +146,13 @@ export function sessionShell(resolved: ResolvedShell): string | undefined {
 	return resolved.source === "detected" ? undefined : resolved.shell;
 }
 
-/** Args a pinned PowerShell-family shell must keep (profile = machine noise). */
+/**
+ * Args a pinned shell must keep: `-NoLogo -NoProfile` for PowerShell (profile =
+ * machine noise), and for Nushell the setup that installs the completion-marker
+ * hook (without it every exec would time out). Same table as upstream detection.
+ */
 export function shellArgsFor(shell: string): string[] {
-	return getShellType(shell) === "powershell" ? [...POWERSHELL_ARGS] : [];
+	return getShellArgs(shell);
 }
 
 /** Human name of the dialect, for prompts and notices. */
@@ -158,6 +162,8 @@ export function shellDialect(shellType: ShellType): string {
 			return "PowerShell";
 		case "cmd":
 			return "cmd.exe";
+		case "nu":
+			return "Nushell";
 		default:
 			return "bash";
 	}
@@ -170,6 +176,8 @@ function shellExample(shellType: ShellType): string {
 			return "Get-ChildItem, Get-Content -Tail, | Select-Object";
 		case "cmd":
 			return "dir, type, findstr, &";
+		case "nu":
+			return "ls | where size > 1kb, open package.json | get version, a; b";
 		default:
 			return "ls, head, grep, &&";
 	}

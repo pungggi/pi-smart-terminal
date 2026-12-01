@@ -141,6 +141,12 @@ describe("shellArgsFor", () => {
 		expect(shellArgsFor("cmd.exe")).toEqual([]);
 		expect(shellArgsFor("bash")).toEqual([]);
 	});
+	it("gives Nushell the marker-hook setup (no history, -e init)", () => {
+		const args = shellArgsFor("/usr/bin/nu");
+		expect(args.slice(0, 2)).toEqual(["--no-history", "-e"]);
+		expect(args[2]).toContain("__MCP_MARKER");
+		expect(args[2]).toContain("osc133 = true");
+	});
 });
 
 describe("assertSupportedInShell", () => {

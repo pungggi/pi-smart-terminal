@@ -20,7 +20,7 @@ export type {
 export { SessionManager } from "smart-terminal-mcp/src/session-manager.js";
 export type { PtySessionOptions } from "smart-terminal-mcp/src/pty-session.js";
 
-export { detectShell, getShellType, isAvailable } from "smart-terminal-mcp/src/shell-detector.js";
+export { detectShell, getShellArgs, getShellType, isAvailable } from "smart-terminal-mcp/src/shell-detector.js";
 
 export { runCommand, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES } from "smart-terminal-mcp/src/command-runner.js";
 

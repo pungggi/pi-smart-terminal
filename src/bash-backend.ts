@@ -98,7 +98,7 @@ export interface StatelessPlan {
  *
  *  - powershell: `-EncodedCommand` (byte-exact, exit code propagated)
  *  - cmd: `shell: true` → %ComSpec%, i.e. cmd.exe itself — identical to the pin
- *  - bash/zsh/fish: `-c <command>` (argv is passed straight to the shell)
+ *  - bash/zsh/fish/nu: `-c <command>` (argv is passed straight to the shell)
  */
 export function statelessPlan(command: string, resolved: ResolvedShell): StatelessPlan {
 	switch (resolved.shellType) {
@@ -191,23 +191,35 @@ async function execInSession(
 	};
 	ctx.signal?.addEventListener("abort", onAbort, { once: true });
 
+	// Live output: the core hands out the cleaned output line by line while the
+	// command runs (and the rest at the end), so pi's TUI streams it like the
+	// built-in bash tool instead of showing everything only once it finished.
+	let streamed = false;
+	const onOutput = (text: string) => {
+		streamed = true;
+		ctx.onData(Buffer.from(text));
+	};
+
 	try {
 		const result = await session.exec({
 			command,
 			timeout: ctx.timeoutMs,
 			maxLines: EXEC_MAX_LINES,
+			onOutput,
 		});
 
 		if (ctx.signal?.aborted) throw new Error("aborted");
+		// Cores without onOutput support return the output only at the end.
+		if (!streamed && result.output) ctx.onData(Buffer.from(result.output));
 		if (result.timedOut) {
-			// Surface partial output before reporting the timeout, matching
-			// the MCP behavior of "still running in the background".
-			if (result.output) ctx.onData(Buffer.from(result.output + "\n"));
+			// Partial output was already sent; the command keeps running in the
+			// session ("still running in the background", as over MCP).
+			ctx.onData(Buffer.from("\n"));
 			throw new Error(`timeout:${Math.max(1, Math.round(ctx.timeoutMs / 1000))}`);
 		}
 
-		const text = [result.output, result.quietExited ? result.hint : null].filter(Boolean).join("\n\n");
-		if (text.trim()) ctx.onData(Buffer.from(text + "\n"));
+		const tail = result.quietExited && result.hint ? `\n\n${result.hint}` : "";
+		ctx.onData(Buffer.from(tail + "\n"));
 
 		return { exitCode: result.exitCode };
 	} finally {

@@ -90,6 +90,8 @@ declare module "smart-terminal-mcp/src/pty-session.js" {
 		minOutputBytes?: number;
 		sendNotification?: (notification: unknown) => void;
 		progressToken?: string | number;
+		/** Live cleaned output (complete lines while running, the rest at the end); pieces add up to the untruncated output. */
+		onOutput?: (text: string) => void;
 	}
 
 	export class PtySession {
@@ -154,7 +156,9 @@ declare module "smart-terminal-mcp/src/shell-detector.js" {
 	/** Platform best-guess: pwsh > powershell > cmd on Windows, $SHELL > bash > sh elsewhere. */
 	export function detectShell(): { shell: string; args: string[] };
 	/** Classify a shell path/name into the dialect commands must use. */
-	export function getShellType(shell: string): "powershell" | "cmd" | "bash";
+	export function getShellType(shell: string): "powershell" | "cmd" | "nu" | "bash";
+	/** Startup args for a shell: `-NoLogo -NoProfile` for PowerShell, the marker-hook setup for Nushell. */
+	export function getShellArgs(shell: string): string[];
 }
 
 declare module "smart-terminal-mcp/src/session-manager.js" {
