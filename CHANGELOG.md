@@ -8,4 +8,8 @@ This file ships in the npm tarball on purpose: pi ≥ 1.5.0 reads it after an up
 
 ### Added
 
-- Nothing yet — the first entry lands with the next release.
+- Nushell as the pinned shell (`PI_TERMINAL_SHELL=nu` or `"defaultShell": "nu"`): the prompt guideline names Nushell with a Nushell example, `PI_SHELL_TYPE` is `nu`, and a pinned `nu` starts with the core's marker-hook setup. Needs smart-terminal-mcp with Nushell support.
+
+### Changed
+
+- The `bash` override streams output while the command runs (via the core's `exec({ onOutput })`) instead of showing it only when the command finished. Older cores without `onOutput` keep the old behavior.

@@ -169,8 +169,8 @@ ago must not start failing because the shell silently changed underneath it.
 
 **Resolution order** (first match wins):
 
-1. `PI_TERMINAL_SHELL` env var: `powershell`, `cmd`, `bash`, any name on PATH,
-   or an absolute path.
+1. `PI_TERMINAL_SHELL` env var: `powershell`, `cmd`, `bash`, `nu`, any name on
+   PATH, or an absolute path.
 2. `defaultShell` in `~/.pi/agent/smart-terminal.json`.
 3. Auto-detect: `pwsh > powershell > cmd` on Windows, `$SHELL > bash > sh`
    elsewhere.
@@ -199,7 +199,7 @@ ago must not start failing because the shell silently changed underneath it.
   concrete example (`The bash tool runs in one persistent PowerShell session
   (...)`), so the agent writes correct syntax before its first command.
 - **Env vars**: `PI_SHELL` (executable) and `PI_SHELL_TYPE` (`powershell` |
-  `cmd` | `bash`) are exported when the shell resolves. Child processes (the
+  `cmd` | `nu` | `bash`) are exported when the shell resolves. Child processes (the
   fallback, `terminal_run`, your own scripts) can branch on them instead of
   guessing.
 - **Tool payloads**: `terminal_start` and `terminal_list` return `shell` and
