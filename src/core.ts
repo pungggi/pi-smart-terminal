@@ -24,6 +24,8 @@ export { detectShell, getShellType, isAvailable } from "smart-terminal-mcp/src/s
 
 export { runCommand, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES } from "smart-terminal-mcp/src/command-runner.js";
 
+export { killProcessTree } from "smart-terminal-mcp/src/process-tree.js";
+
 export { paginateOutput, DEFAULT_PAGE_SIZE } from "smart-terminal-mcp/src/pager.js";
 
 export { summarizeCommandOutput, normalizeCommandName } from "smart-terminal-mcp/src/command-parsers.js";

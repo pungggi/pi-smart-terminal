@@ -1,5 +1,5 @@
 /**
- * Shell pinning: exactly one shell per pi process.
+ * Shell pinning: exactly one shell per process.
  *
  * Why this exists (issue #10): the bash override has two execution paths —
  * the shared PTY session and a one-shot fallback for busy sessions. Each path
@@ -17,9 +17,16 @@
  *
  * An invalid pin throws instead of silently falling back: a typo that quietly
  * reverts to auto-detection would reintroduce exactly the surprise this fixes.
+ *
+ * On Windows the name alone is not enough. node-pty cannot start `pwsh` or
+ * `cmd`: it needs the extension. And `bash` is usually the WSL launcher, not
+ * Git Bash. pinShell() turns a name into a shell a session can start.
  */
 
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { platform } from "node:os";
+import { win32 } from "node:path";
 
 import { detectShell, getShellType, isAvailable } from "./core.js";
 
@@ -32,6 +39,8 @@ export const SHELL_TYPE_ENV = "PI_SHELL_TYPE";
 
 export type ShellType = "powershell" | "cmd" | "bash";
 export type ShellSource = "env" | "config" | "detected";
+/** Where a shell name comes from: the env pin, the config pin, or a tool argument. */
+export type ShellOrigin = "env" | "config" | "tool";
 
 export interface ResolvedShell {
 	/** Executable name or absolute path, as handed to the PTY spawn. */
@@ -47,6 +56,12 @@ export interface ResolveDeps {
 	env?: Record<string, string | undefined>;
 	probe?: (exe: string) => boolean;
 	detect?: () => { shell: string; args: string[] };
+	/** Whether a path exists (`existsSync`). */
+	exists?: (path: string) => boolean;
+	/** stdout of a command, or null when it fails (`git var GIT_SHELL_PATH`). */
+	query?: (exe: string, args: string[]) => string | null;
+	/** `os.platform()`. */
+	platform?: () => string;
 }
 
 /** Same extensions upstream's resolveUserShell() probes on Windows. */
@@ -55,33 +70,198 @@ const WINDOWS_SHELL_EXTENSIONS = [".exe", ".cmd", ".bat"];
 /** Non-interactive args for the PowerShell family (mirrors upstream detect). */
 export const POWERSHELL_ARGS = ["-NoLogo", "-NoProfile"];
 
+/** Git for Windows reports its POSIX shell as `<root>\usr\bin\sh.exe`. */
+const GIT_FOR_WINDOWS_SHELL_SUFFIX = win32.join("usr", "bin", "sh.exe");
+
+/** The pin as the user wrote it, for error messages. */
+function pinLabel(name: string, origin: ShellOrigin): string {
+	if (origin === "env") return `${SHELL_PIN_ENV}="${name}"`;
+	return origin === "config" ? `defaultShell "${name}"` : `shell "${name}"`;
+}
+
+/** What auto-detect would pick, for error messages; a placeholder when even that fails. */
+function autoDetectPick(detect: () => { shell: string; args: string[] }): string {
+	try {
+		return detect().shell;
+	} catch {
+		return "(unavailable)";
+	}
+}
+
+/** How the user hands the choice back to auto-detect, for error messages. */
+function autoDetectInstead(origin: ShellOrigin): string {
+	return origin === "tool" ? "omit the parameter" : "remove the override";
+}
+
 /**
  * Validate a user-probed shell name/path. Throws an actionable error when it
  * does not resolve — a silent fallback would undo the pin.
  */
-function validateShell(name: string, origin: string, probe: (exe: string) => boolean, detect: () => { shell: string; args: string[] }): string {
+function validateShell(
+	name: string,
+	origin: ShellOrigin,
+	onWindows: boolean,
+	probe: (exe: string) => boolean,
+	detect: () => { shell: string; args: string[] },
+): string {
+	// Windows: `where pwsh` also matches pwsh.exe, but node-pty cannot start a
+	// name without its extension ("File not found"), so the executable wins.
+	if (onWindows && !name.includes(".")) {
+		for (const ext of WINDOWS_SHELL_EXTENSIONS) {
+			if (probe(`${name}${ext}`)) return `${name}${ext}`;
+		}
+	}
 	if (probe(name)) return name;
 
-	if (platform() === "win32" && !name.includes(".")) {
-		for (const ext of WINDOWS_SHELL_EXTENSIONS) {
-			const candidate = `${name}${ext}`;
-			if (probe(candidate)) return candidate;
+	throw new Error(
+		`No such shell: ${pinLabel(name, origin)}. Pass an absolute path (e.g. C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe) ` +
+			`or a name on PATH ("pwsh", "powershell", "cmd", "bash"), or ${autoDetectInstead(origin)} to auto-detect ` +
+			`(this machine would pick ${autoDetectPick(detect)}).`,
+	);
+}
+
+/** Value of an environment variable, looked up as case-insensitively as Windows does. */
+function envValue(env: Record<string, string | undefined>, name: string): string | undefined {
+	const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+	return key === undefined ? undefined : env[key];
+}
+
+/**
+ * The first `exe` on PATH that `accept` allows, or null. Relative entries are
+ * skipped: resolved against the cwd, they would run whatever sits there.
+ */
+function findOnPath(
+	exe: string,
+	env: Record<string, string | undefined>,
+	exists: (path: string) => boolean,
+	accept: (path: string) => boolean,
+): string | null {
+	const dirs = (envValue(env, "PATH") ?? "")
+		.split(";")
+		.map((dir) => dir.replace(/^"|"$/g, ""))
+		.filter((dir) => dir !== "" && win32.isAbsolute(dir));
+	for (const dir of dirs) {
+		const candidate = win32.join(dir, exe);
+		if (accept(candidate) && exists(candidate)) return candidate;
+	}
+	return null;
+}
+
+/**
+ * The launchers that start WSL, not a bash for Windows: System32\bash.exe (and
+ * its Sysnative twin), and the `bash.exe` alias with its package directories
+ * under WindowsApps.
+ */
+export function isWslLauncher(path: string, env: Record<string, string | undefined> = process.env): boolean {
+	const normalized = win32.normalize(path).toLowerCase();
+	if (normalized.split("\\").includes("windowsapps")) return true;
+
+	// The conventional launcher paths, when the Windows directory is unknown.
+	const systemRoot = envValue(env, "SystemRoot");
+	const root = systemRoot && /^[a-z]:[\\/]/i.test(systemRoot) ? systemRoot : "C:\\Windows";
+	return ["System32", "Sysnative"].some(
+		(directory) => normalized === win32.join(root, directory, "bash.exe").toLowerCase(),
+	);
+}
+
+/** stdout of a command, or null when it fails: a git too old for the query is no error. */
+function runQuery(exe: string, args: string[]): string | null {
+	try {
+		return execFileSync(exe, args, {
+			encoding: "utf-8",
+			timeout: 5000,
+			windowsHide: true,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	} catch {
+		return null;
+	}
+}
+
+/** True for a name without a directory part: `bash`, not `C:\Git\bin\bash.exe`. */
+function isBareName(shell: string): boolean {
+	return !/[\\/]/.test(shell);
+}
+
+/** True for `bash` / `bash.exe`, whatever their case. */
+function isBashName(shell: string): boolean {
+	const name = win32.basename(shell).toLowerCase();
+	return name === "bash" || name === "bash.exe";
+}
+
+/**
+ * Windows: a bare `bash` pin names no particular shell. The bash.exe on PATH
+ * is usually the WSL launcher System32\bash.exe, which answers with an error
+ * wherever WSL is not set up, and otherwise Git's usr\bin\bash.exe, which
+ * cannot find tools like `ls` unless pi itself was started from Git Bash (pi
+ * #12408). Resolve the pin to Git Bash's launcher the way pi's bash tool does:
+ *
+ *   1. %ProgramFiles%\Git\bin\bash.exe, %ProgramFiles(x86)%\Git\bin\bash.exe
+ *   2. the Git for Windows behind the git.exe on PATH (`git var GIT_SHELL_PATH`, Git 2.47+)
+ *   3. another bash.exe on PATH (MSYS2, Cygwin), never the WSL launchers
+ *
+ * A path is left alone, the WSL launcher included: it is an explicit choice.
+ * Only a WSL launcher left fails loudly instead of starting it.
+ */
+function resolveGitBash(shell: string, name: string, origin: ShellOrigin, onWindows: boolean, deps: ResolveDeps): string {
+	if (!onWindows || !isBareName(shell) || !isBashName(shell)) return shell;
+
+	const env = deps.env ?? process.env;
+	const exists = deps.exists ?? existsSync;
+	const query = deps.query ?? runQuery;
+
+	for (const root of [envValue(env, "ProgramFiles"), envValue(env, "ProgramFiles(x86)")]) {
+		const launcher = root ? win32.join(root, "Git", "bin", "bash.exe") : null;
+		if (launcher && exists(launcher)) return launcher;
+	}
+
+	// Git's launcher is bin\bash.exe, not the usr\bin\sh.exe it reports: only
+	// the launcher sets up MSYSTEM and PATH.
+	const git = findOnPath("git.exe", env, exists, () => true);
+	const reported = git ? query(git, ["var", "GIT_SHELL_PATH"])?.trim() : null;
+	if (reported) {
+		const suffix = `\\${GIT_FOR_WINDOWS_SHELL_SUFFIX}`;
+		const shellPath = win32.normalize(reported);
+		if (shellPath.length > suffix.length && shellPath.toLowerCase().endsWith(suffix)) {
+			const launcher = win32.join(shellPath.slice(0, -suffix.length), "bin", "bash.exe");
+			if (exists(launcher)) return launcher;
 		}
 	}
 
-	let detected = "(unavailable)";
-	try {
-		detected = detect().shell;
-	} catch {
-		// keep the placeholder
-	}
+	const gitBash = findOnPath("bash.exe", env, exists, (path) => !isWslLauncher(path, env));
+	if (gitBash) return gitBash;
 
-	const where = origin === "env" ? `${SHELL_PIN_ENV}="${name}"` : `defaultShell "${name}"`;
+	const label = pinLabel(name, origin);
+	const drop = autoDetectInstead(origin);
+	const detected = autoDetectPick(deps.detect ?? detectShell);
+	const launcher = findOnPath("bash.exe", env, exists, (path) => isWslLauncher(path, env));
+	if (launcher) {
+		throw new Error(
+			`No Git Bash for ${label}: only the WSL launcher ${launcher} is on PATH, and a bare "bash" means Git Bash, ` +
+				`as it does for pi's bash tool. Install Git for Windows, or ${drop} to auto-detect (this machine would pick ${detected}); ` +
+				`to run WSL instead, pass the launcher's full path.`,
+		);
+	}
 	throw new Error(
-		`No such shell: ${where}. Pass an absolute path (e.g. C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe) ` +
-			`or a name on PATH ("pwsh", "powershell", "cmd", "bash"), or remove the override to auto-detect ` +
+		`No Git Bash for ${label}: no bash.exe was found on PATH. Install Git for Windows, ` +
+			`pass the full path to its bash.exe (e.g. C:\\Program Files\\Git\\bin\\bash.exe), or ${drop} to auto-detect ` +
 			`(this machine would pick ${detected}).`,
 	);
+}
+
+/**
+ * Resolve a shell name given by a pin or by a tool argument: one that exists
+ * and that a session can start — on Windows with the extension node-pty
+ * needs, and as Git Bash rather than the WSL launcher for a bare `bash`.
+ */
+export function pinShell(name: string, origin: ShellOrigin, deps: ResolveDeps = {}): string {
+	const probe = deps.probe ?? isAvailable;
+	const detect = deps.detect ?? detectShell;
+	const onWindows = (deps.platform ?? platform)() === "win32";
+
+	const found = validateShell(name, origin, onWindows, probe, detect);
+	// Errors name the pin as it was written, not the executable it resolved to.
+	return resolveGitBash(found, name, origin, onWindows, { ...deps, detect });
 }
 
 /**
@@ -90,18 +270,17 @@ function validateShell(name: string, origin: string, probe: (exe: string) => boo
  */
 export function resolveShell(configured: string | null | undefined, deps: ResolveDeps = {}): ResolvedShell {
 	const env = deps.env ?? process.env;
-	const probe = deps.probe ?? isAvailable;
 	const detect = deps.detect ?? detectShell;
 
 	const envPin = (env[SHELL_PIN_ENV] ?? "").trim();
 	if (envPin) {
-		const shell = validateShell(envPin, "env", probe, detect);
+		const shell = pinShell(envPin, "env", { ...deps, env });
 		return { shell, shellType: getShellType(shell), source: "env" };
 	}
 
 	const configPin = (configured ?? "").trim();
 	if (configPin) {
-		const shell = validateShell(configPin, "config", probe, detect);
+		const shell = pinShell(configPin, "config", { ...deps, env });
 		return { shell, shellType: getShellType(shell), source: "config" };
 	}
 
@@ -192,7 +371,7 @@ export function assertSupportedInShell(command: string, shellType: string | unde
 			"parentheses that span lines never close and the prompt wedges at `More?`.\n" +
 			"Fix: run one command per call, or write the script to a file (write tool / terminal_write_file) and run it " +
 			"(`cmd /c path\\to\\script.cmd`), or pin a shell that encodes multi-line payloads: " +
-			`${SHELL_PIN_ENV}=powershell (or "defaultShell" in ~/.pi/agent/smart-terminal.json).`,
+			`${SHELL_PIN_ENV}=powershell (or "defaultShell" in smart-terminal.json in the agent directory).`,
 	);
 }
 

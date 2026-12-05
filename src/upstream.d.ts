@@ -213,6 +213,18 @@ declare module "smart-terminal-mcp/src/command-runner.js" {
 	export const DEFAULT_MAX_OUTPUT_BYTES: number;
 }
 
+declare module "smart-terminal-mcp/src/process-tree.js" {
+	/**
+	 * Kill a process together with its descendants. Synchronous, so it also works
+	 * in exit handlers: `taskkill /T /F` on Windows, elsewhere a signal to the
+	 * process group, which the process has to lead.
+	 */
+	export function killProcessTree(
+		pid: number,
+		opts?: { platform?: string; signal?: NodeJS.Signals },
+	): { ok: boolean; alreadyExited?: boolean; reason?: string };
+}
+
 declare module "smart-terminal-mcp/src/pager.js" {
 	export interface PaginationResult {
 		page: number;
