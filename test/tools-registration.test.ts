@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
 	CORE_TOOLS,
@@ -215,6 +218,42 @@ describe("context_with_system session-state injection", () => {
 			for (const handler of pi.__handlers.get("session_shutdown") ?? []) {
 				await handler({} as never, {} as never);
 			}
+		}
+	});
+});
+
+describe("config file in the agent directory", () => {
+	const agentDirVar = "PI_CODING_AGENT_DIR";
+	const original = process.env[agentDirVar];
+
+	afterEach(() => {
+		if (original === undefined) delete process.env[agentDirVar];
+		else process.env[agentDirVar] = original;
+	});
+
+	it("reads smart-terminal.json from PI_CODING_AGENT_DIR, which `pi --agent-dir` sets", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-smart-terminal-"));
+		const pi = fakePi();
+		try {
+			// Only an agent directory of its own carries this config: it must not be
+			// read from ~/.pi/agent when pi runs with another one.
+			writeFileSync(join(agentDir, "smart-terminal.json"), JSON.stringify({ allToolsActive: true }));
+			process.env[agentDirVar] = agentDir;
+
+			smartTerminalExtension(pi as never);
+			for (const handler of pi.__handlers.get("session_start") ?? []) {
+				await handler(
+					{ cwd: process.cwd() } as never,
+					{ hasUI: false, ui: { setStatus: () => {}, notify: () => {} } } as never,
+				);
+			}
+
+			expect(pi.__active()).toEqual(expect.arrayContaining([...EXTRA_TOOLS]));
+		} finally {
+			for (const handler of pi.__handlers.get("session_shutdown") ?? []) {
+				await handler({} as never, {} as never);
+			}
+			rmSync(agentDir, { recursive: true, force: true });
 		}
 	});
 });

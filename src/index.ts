@@ -17,11 +17,11 @@
  */
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
 	createBashToolDefinition,
+	getAgentDir,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -250,8 +250,13 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 	});
 }
 
+/**
+ * The config lives in the agent directory: ~/.pi/agent, or wherever
+ * PI_CODING_AGENT_DIR / `pi --agent-dir` moved it. pi resolves the flag into
+ * the variable at startup, so getAgentDir() covers both.
+ */
 function loadConfigFile(): SmartTerminalConfig {
-	const path = join(homedir(), ".pi", "agent", "smart-terminal.json");
+	const path = join(getAgentDir(), "smart-terminal.json");
 	try {
 		return mergeConfig(JSON.parse(readFileSync(path, "utf-8")), DEFAULT_CONFIG);
 	} catch {

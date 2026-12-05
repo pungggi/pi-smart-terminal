@@ -1,7 +1,8 @@
 /**
  * Configuration for pi-smart-terminal.
  *
- * Read from `~/.pi/agent/smart-terminal.json` (all keys optional):
+ * Read from `smart-terminal.json` in the agent directory — `~/.pi/agent`, or
+ * wherever `PI_CODING_AGENT_DIR` / `pi --agent-dir` moves it (all keys optional):
  *
  * ```json
  * {

@@ -6,6 +6,6 @@ This file ships in the npm tarball on purpose: pi ≥ 1.5.0 reads it after an up
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
-- Nothing yet — the first entry lands with the next release.
+- The config file is read from the agent directory, so `PI_CODING_AGENT_DIR` and `pi --agent-dir` are honored instead of always reading `~/.pi/agent/smart-terminal.json`.

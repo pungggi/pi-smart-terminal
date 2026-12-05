@@ -192,7 +192,7 @@ export function assertSupportedInShell(command: string, shellType: string | unde
 			"parentheses that span lines never close and the prompt wedges at `More?`.\n" +
 			"Fix: run one command per call, or write the script to a file (write tool / terminal_write_file) and run it " +
 			"(`cmd /c path\\to\\script.cmd`), or pin a shell that encodes multi-line payloads: " +
-			`${SHELL_PIN_ENV}=powershell (or "defaultShell" in ~/.pi/agent/smart-terminal.json).`,
+			`${SHELL_PIN_ENV}=powershell (or "defaultShell" in smart-terminal.json in the agent directory).`,
 	);
 }
 

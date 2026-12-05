@@ -118,7 +118,8 @@ the package if needed).
 
 ## Configuration
 
-`~/.pi/agent/smart-terminal.json` (all keys optional):
+`smart-terminal.json` in the agent directory — `~/.pi/agent`, or wherever
+`PI_CODING_AGENT_DIR` / `pi --agent-dir` points (all keys optional):
 
 ```json
 {
@@ -171,7 +172,7 @@ ago must not start failing because the shell silently changed underneath it.
 
 1. `PI_TERMINAL_SHELL` env var: `powershell`, `cmd`, `bash`, any name on PATH,
    or an absolute path.
-2. `defaultShell` in `~/.pi/agent/smart-terminal.json`.
+2. `defaultShell` in `smart-terminal.json` (agent directory).
 3. Auto-detect: `pwsh > powershell > cmd` on Windows, `$SHELL > bash > sh`
    elsewhere.
 
