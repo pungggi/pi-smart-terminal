@@ -13,14 +13,14 @@ export { SessionManager };
 export type { PtySession };
 
 /**
- * Upstream `SessionManager.create()` passes `shellArgs: []` whenever an
- * explicit shell is given, which would drop `-NoLogo -NoProfile` from a
- * pinned PowerShell and let the user's profile (aliases, prompt, PSReadLine)
- * change command semantics — the opposite of the determinism a pin promises.
+ * Upstream `SessionManager.create()` supplies a pinned PowerShell's
+ * `-NoLogo -NoProfile` itself since smart-terminal-mcp 1.2.42; this class
+ * keeps that guarantee in this package whatever args arrive, so the user's
+ * profile (aliases, prompt, PSReadLine) can never change command semantics —
+ * the opposite of the determinism a pin promises.
  *
- * This SessionClass restores the non-interactive flags for the PowerShell
- * family. For every other shell, and for auto-detected sessions (upstream
- * already supplies the flags there), it is a no-op.
+ * For every other shell, and for auto-detected sessions (upstream already
+ * supplies the flags there), it is a no-op.
  */
 class PinnedPtySession extends PtySession {
 	constructor(opts: PtySessionOptions) {

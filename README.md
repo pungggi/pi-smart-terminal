@@ -194,6 +194,23 @@ ago must not start failing because the shell silently changed underneath it.
   This matters because profiles vary per machine and would reintroduce the
   nondeterminism the pin is meant to remove.
 
+### Windows: what a name resolves to
+
+node-pty cannot start a name without its extension — `powershell` is
+"File not found", `powershell.exe` is not — so a bare name gets it. A bare
+`bash` means Git Bash, as it does for pi's own bash tool: never the WSL
+launcher `System32\bash.exe`, which is what `bash` usually is on PATH. Git Bash
+is looked up in pi's order:
+
+1. `%ProgramFiles%\Git\bin\bash.exe`, then `%ProgramFiles(x86)%\Git\bin\bash.exe`
+2. the Git for Windows behind the `git.exe` on PATH (`git var GIT_SHELL_PATH`,
+   Git 2.47+)
+3. another `bash.exe` on PATH (MSYS2, Cygwin), skipping the WSL launchers
+
+To run WSL, pass the launcher's full path. If only a WSL launcher turns up,
+the pin fails with that advice instead of starting it. The `shell` argument of
+`terminal_start` resolves a name the same way.
+
 ### Knowing the shell from the outside
 
 - **Prompt guideline**: the bash tool's prompt declares the dialect plus a
@@ -214,6 +231,12 @@ call still runs as a stateless one-shot in the same shell, and the result ends
 with a notice line naming that shell plus a reminder that `cd` and env from the
 shared session do not apply. This turns a confusing "the shell changed" report
 into a diagnosable event.
+
+The one-shot takes a command of any length. Under a bash on Windows the command
+travels in the `PI_BASH_COMMAND` environment variable, the way pi's own bash
+tool does it: such a bash cuts a `bash -c` argument after about 8 KB and splits
+unquoted ones at newlines, so the end of a long command never ran — with exit
+code 0.
 
 One deliberate exception: `terminal_run` with `shell: true` is documented as a
 one-shot against the *system shell* (cmd.exe on Windows). Pass `shell: false`

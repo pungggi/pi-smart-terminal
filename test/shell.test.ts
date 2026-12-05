@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +9,8 @@ import {
 	SHELL_TYPE_ENV,
 	assertSupportedInShell,
 	getResolvedShell,
+	isWslLauncher,
+	pinShell,
 	resetResolvedShell,
 	resolveShell,
 	sessionShell,
@@ -94,6 +98,200 @@ describe("invalid pins fail loudly", () => {
 		});
 		expect(resolved).toEqual({ shell: "pwsh.exe", shellType: "powershell", source: "config" });
 	});
+});
+
+describe("bare shell names on Windows (node-pty needs a startable name)", () => {
+	const onWindows = { platform: () => "win32" };
+
+	it("prefers the executable when `where` also matches the name without it", () => {
+		// `where powershell` succeeds because it matches powershell.exe; node-pty
+		// cannot start the bare name ("File not found").
+		const resolved = resolveShell(null, {
+			...onWindows,
+			env: env("powershell"),
+			probe: probe("powershell", "powershell.exe"),
+			detect: detect("pwsh.exe"),
+		});
+		expect(resolved).toEqual({ shell: "powershell.exe", shellType: "powershell", source: "env" });
+	});
+
+	it("keeps a name that is the executable itself", () => {
+		const resolved = resolveShell(null, { ...onWindows, env: env("cmd.exe"), probe: probe("cmd.exe"), detect: detect("pwsh.exe") });
+		expect(resolved).toEqual({ shell: "cmd.exe", shellType: "cmd", source: "env" });
+	});
+
+	it("leaves bare names alone off Windows", () => {
+		const resolved = resolveShell(null, {
+			platform: () => "linux",
+			env: env("pwsh"),
+			probe: probe("pwsh", "pwsh.exe"),
+			detect: detect("pwsh.exe"),
+		});
+		expect(resolved).toEqual({ shell: "pwsh", shellType: "powershell", source: "env" });
+	});
+});
+
+describe("a bare `bash` pin on Windows (pi #12408)", () => {
+	const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe";
+	const launcher = "C:\\Windows\\System32\\bash.exe";
+	const windows = {
+		platform: () => "win32",
+		env: { ...env("bash"), SystemRoot: "C:\\Windows", ProgramFiles: "C:\\Program Files" },
+		probe: probe("bash", "bash.exe"),
+		detect: detect("pwsh.exe"),
+	};
+	const present =
+		(...paths: string[]) =>
+		(path: string) =>
+			paths.includes(path);
+
+	it("prefers Git Bash in Program Files, whatever else is on PATH", () => {
+		const resolved = resolveShell(null, {
+			...windows,
+			env: { ...windows.env, PATH: `C:\\Windows\\System32;C:\\msys64\\usr\\bin` },
+			exists: present(gitBash, launcher, "C:\\msys64\\usr\\bin\\bash.exe"),
+			query: () => null,
+		});
+		expect(resolved).toEqual({ shell: gitBash, shellType: "bash", source: "env" });
+	});
+
+	it("asks the git.exe on PATH for its Git when it is not in Program Files", () => {
+		const portable = "C:\\Tools\\Git\\bin\\bash.exe";
+		const resolved = resolveShell("bash", {
+			...windows,
+			env: { ...env(), PATH: "C:\\Tools\\Git\\cmd", SystemRoot: "C:\\Windows" },
+			exists: present("C:\\Tools\\Git\\cmd\\git.exe", portable),
+			query: (exe, args) =>
+				exe === "C:\\Tools\\Git\\cmd\\git.exe" && args.join(" ") === "var GIT_SHELL_PATH"
+					? "C:\\Tools\\Git\\usr\\bin\\sh.exe\r\n"
+					: null,
+		});
+		expect(resolved).toEqual({ shell: portable, shellType: "bash", source: "config" });
+	});
+
+	it("falls back to the first bash.exe on PATH that is not a WSL launcher", () => {
+		const msys = "C:\\msys64\\usr\\bin\\bash.exe";
+		const resolved = resolveShell(null, {
+			...windows,
+			env: {
+				...windows.env,
+				PATH: "C:\\Windows\\System32;C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps;C:\\msys64\\usr\\bin",
+			},
+			exists: present(launcher, "C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", msys),
+			query: () => null,
+		});
+		expect(resolved.shell).toBe(msys);
+	});
+
+	it("finds PATH whatever its case, as Windows spells it", () => {
+		const resolved = resolveShell(null, {
+			...windows,
+			env: { ...env("bash"), Path: "C:\\msys64\\usr\\bin" },
+			exists: present("C:\\msys64\\usr\\bin\\bash.exe"),
+			query: () => null,
+		});
+		expect(resolved.shell).toBe("C:\\msys64\\usr\\bin\\bash.exe");
+	});
+
+	it("fails loudly when only the WSL launcher is on PATH, naming the ways out", () => {
+		expect(() =>
+			resolveShell(null, {
+				...windows,
+				env: { ...windows.env, PATH: "C:\\Windows\\System32" },
+				exists: present(launcher),
+				query: () => null,
+			}),
+		).toThrowError(
+			/No Git Bash for PI_TERMINAL_SHELL="bash": only the WSL launcher C:\\Windows\\System32\\bash\.exe[\s\S]*would pick pwsh\.exe[\s\S]*pass the launcher's full path/,
+		);
+	});
+
+	it("leaves a path alone, the WSL launcher included", () => {
+		const resolved = resolveShell(null, {
+			...windows,
+			env: env(launcher),
+			probe: probe(launcher),
+			exists: () => {
+				throw new Error("must not look around");
+			},
+			query: () => {
+				throw new Error("must not ask git");
+			},
+		});
+		expect(resolved).toEqual({ shell: launcher, shellType: "bash", source: "env" });
+	});
+
+	it("leaves `bash` alone off Windows", () => {
+		const resolved = resolveShell(null, {
+			...windows,
+			platform: () => "linux",
+			exists: () => {
+				throw new Error("must not look around");
+			},
+		});
+		expect(resolved).toEqual({ shell: "bash", shellType: "bash", source: "env" });
+	});
+
+	it("names the tool argument when the pin is terminal_start's `shell`", () => {
+		expect(() =>
+			pinShell("bash", "tool", {
+				...windows,
+				env: { ...env(), PATH: "C:\\Windows\\System32" },
+				exists: present(launcher),
+				query: () => null,
+			}),
+		).toThrowError(/No Git Bash for shell "bash"[\s\S]*omit the parameter/);
+	});
+
+	it("tells a tool argument that does not exist to be omitted", () => {
+		expect(() => pinShell("nope", "tool", { platform: () => "linux", probe: probe(), detect: detect("pwsh.exe") })).toThrowError(
+			/No such shell: shell "nope".*omit the parameter/s,
+		);
+	});
+});
+
+describe("isWslLauncher", () => {
+	const windowsDir = { SystemRoot: "D:\\Windows" };
+
+	it("recognises System32 and Sysnative under the Windows directory, whatever the case", () => {
+		expect(isWslLauncher("D:\\Windows\\System32\\bash.exe", windowsDir)).toBe(true);
+		expect(isWslLauncher("d:\\windows\\sysnative\\BASH.EXE", windowsDir)).toBe(true);
+	});
+
+	it("recognises the alias and its package directories under WindowsApps", () => {
+		expect(isWslLauncher("C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", windowsDir)).toBe(true);
+	});
+
+	it("assumes C:\\Windows when the Windows directory is unknown", () => {
+		expect(isWslLauncher("C:\\Windows\\System32\\bash.exe", {})).toBe(true);
+	});
+
+	it("accepts Git Bash, MSYS2 and the rest", () => {
+		expect(isWslLauncher("C:\\Program Files\\Git\\bin\\bash.exe", windowsDir)).toBe(false);
+		expect(isWslLauncher("C:\\msys64\\usr\\bin\\bash.exe", windowsDir)).toBe(false);
+		expect(isWslLauncher("D:\\Windows\\System32\\wbem\\bash.exe", windowsDir)).toBe(false);
+	});
+});
+
+describe("a pin by absolute path", () => {
+	const windowsPowerShell = join(
+		process.env.SystemRoot ?? "C:\\Windows",
+		"System32",
+		"WindowsPowerShell",
+		"v1.0",
+		"powershell.exe",
+	);
+
+	// The real probe, not an injected one: `where` rejects every absolute path on
+	// current Windows ("Invalid pattern"), so smart-terminal-mcp >= 1.2.42 checks
+	// the file itself. On 1.2.41 this pin failed with "No such shell".
+	it.runIf(process.platform === "win32" && existsSync(windowsPowerShell))(
+		"resolves against the file, which `where` cannot",
+		() => {
+			const resolved = resolveShell(null, { env: env(windowsPowerShell), detect: detect("cmd.exe") });
+			expect(resolved).toEqual({ shell: windowsPowerShell, shellType: "powershell", source: "env" });
+		},
+	);
 });
 
 describe("getResolvedShell memoization + exposure", () => {

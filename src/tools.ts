@@ -60,7 +60,7 @@ import {
 } from "./core.js";
 import { DEFAULT_CONFIG, mergeConfig, type SmartTerminalConfig } from "./config.js";
 import { clearAgentSession, ensureManager } from "./runtime.js";
-import { getResolvedShell, sessionShell } from "./shell.js";
+import { getResolvedShell, pinShell, sessionShell } from "./shell.js";
 import { assertPagedCommandIsReadOnly } from "./command-guards.js";
 
 /** Core tools are active from the start. */
@@ -207,10 +207,12 @@ export function registerTerminalTools(
 			// override makes), so every session in this pi process agrees on one
 			// shell. Resolved outside the try: an invalid pin must surface its own
 			// actionable error, not the "omit the shell parameter" hint below.
-			const pinnedShell = params.shell ?? sessionShell(getResolvedShell(config.defaultShell));
-			try {
-				const session = await manager().create({
-					shell: pinnedShell,
+				const pinnedShell = params.shell ? undefined : sessionShell(getResolvedShell(config.defaultShell));
+				try {
+					const session = await manager().create({
+						// An explicit shell gets what a pin gets: a name node-pty can
+						// start, Git Bash rather than the WSL launcher for a bare `bash`.
+						shell: params.shell ? pinShell(params.shell, "tool") : pinnedShell,
 					cols: params.cols ?? 120,
 					rows: params.rows ?? 30,
 					cwd: params.cwd,

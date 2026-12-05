@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+	SHELL_COMMAND_ENV_VAR,
 	createPtyBashOperations,
+	needsCommandEnv,
 	needsSingleLine,
+	runStatelessPlan,
 	statelessPlan,
 	toPowershellEncodedCommand,
 	toPowershellSingleLine,
@@ -64,8 +67,27 @@ describe("stateless fallback plan (same shell as the session, issue #10)", () =>
 	});
 
 	it("runs bash one-shots with -c, no shell re-parse layer", () => {
-		const plan = statelessPlan("head -n 5 f.txt", resolved("bash", "/bin/bash"));
+		const plan = statelessPlan("head -n 5 f.txt", resolved("bash", "/bin/bash"), "linux");
 		expect(plan).toEqual({ cmd: "/bin/bash", args: ["-c", "head -n 5 f.txt"], shell: false });
+	});
+
+	it("carries a Windows bash command in the environment, not in argv (pi #12340)", () => {
+		const gitBash = resolved("bash", "C:\\Program Files\\Git\\bin\\bash.exe");
+		const plan = statelessPlan("echo first\nfalse", gitBash, "win32");
+
+		expect(plan.cmd).toBe(gitBash.shell);
+		expect(plan.shell).toBe(false);
+		expect(plan.env).toEqual({ [SHELL_COMMAND_ENV_VAR]: "echo first\nfalse" });
+		// The runner must not carry the command itself, or the 8 KB cut would apply again.
+		expect(plan.args).toHaveLength(2);
+		expect(plan.args[0]).toBe("-c");
+		expect(plan.args[1]).not.toContain("echo first");
+		expect(plan.args[1]).toContain(`eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`);
+	});
+
+	it("keeps argv for the WSL launcher, which passes its command line through to WSL", () => {
+		const plan = statelessPlan("ls", resolved("bash", "C:\\Windows\\System32\\bash.exe"), "win32");
+		expect(plan).toEqual({ cmd: "C:\\Windows\\System32\\bash.exe", args: ["-c", "ls"], shell: false });
 	});
 
 	it("propagates a full multi-line script byte-exact through the encoding", () => {
@@ -73,6 +95,33 @@ describe("stateless fallback plan (same shell as the session, issue #10)", () =>
 		const plan = statelessPlan(cmd, resolved("powershell", "powershell.exe"));
 		const script = Buffer.from(plan.args[4], "base64").toString("utf16le");
 		expect(script).toContain(cmd);
+	});
+});
+
+describe("needsCommandEnv", () => {
+	it("asks for the environment only for a bash built for Windows, given by path", () => {
+		expect(needsCommandEnv("C:\\Program Files\\Git\\bin\\bash.exe", "win32")).toBe(true);
+		expect(needsCommandEnv("C:\\msys64\\usr\\bin\\BASH.EXE", "win32")).toBe(true);
+		expect(needsCommandEnv("C:\\Windows\\System32\\bash.exe", "win32")).toBe(false);
+		expect(needsCommandEnv("C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", "win32")).toBe(false);
+		// A bare name is whatever the PATH search starts, the WSL launcher included.
+		expect(needsCommandEnv("bash.exe", "win32")).toBe(false);
+		expect(needsCommandEnv("pwsh.exe", "win32")).toBe(false);
+		expect(needsCommandEnv("/bin/bash", "linux")).toBe(false);
+		expect(needsCommandEnv("/bin/bash", "darwin")).toBe(false);
+	});
+});
+
+describe("runStatelessPlan", () => {
+	it("runs a plan without an environment through runCommand", async () => {
+		const result = await runStatelessPlan(
+			{ cmd: process.execPath, args: ["-e", "console.log('PLAIN-OK')"], shell: false },
+			process.cwd(),
+			30000,
+		);
+		expect(result.exitCode).toBe(0);
+		expect(result.timedOut).toBe(false);
+		expect(result.stdout.raw).toContain("PLAIN-OK");
 	});
 });
 

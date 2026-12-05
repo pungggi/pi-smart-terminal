@@ -12,13 +12,17 @@
  *   - throw Error("timeout:<seconds>") → "Command timed out after <s> seconds"
  */
 
+import { spawn } from "node:child_process";
+import { win32 } from "node:path";
+
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
-import { runCommand } from "./core.js";
+import { DEFAULT_MAX_OUTPUT_BYTES, killProcessTree, runCommand } from "./core.js";
 import { getOrCreateAgentSession } from "./runtime.js";
 import {
 	assertSupportedInShell,
 	getResolvedShell,
+	isWslLauncher,
 	sessionShell,
 	shellDialect,
 	type ResolvedShell,
@@ -52,6 +56,25 @@ export function needsSingleLine(command: string, shellType: string | undefined):
 export function toPowershellEncodedCommand(script: string): string {
 	return Buffer.from(script, "utf16le").toString("base64");
 }
+
+/**
+ * Environment variable that carries a one-shot command to a bash built for
+ * Windows (Git Bash, MSYS2, Cygwin). `bash -c <command>` loses part of it
+ * there: such builds cut a quoted argument after about 8 KB and split unquoted
+ * ones at newlines, so the end of a long command never ran — with exit code 0
+ * (pi #12340). A variable arrives whole or not at all.
+ */
+export const SHELL_COMMAND_ENV_VAR = "PI_BASH_COMMAND";
+
+/**
+ * What runs instead of the command. The same runner as pi's bash tool: it
+ * drops the variable before the command runs, so child processes do not
+ * inherit it, and `--` keeps a command that starts with `-` from being read
+ * as an option of `eval`.
+ */
+const WINDOWS_ENV_COMMAND_RUNNER =
+	`: "\${${SHELL_COMMAND_ENV_VAR}?pi-smart-terminal: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}"; ` +
+	`eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`;
 
 /**
  * One-shot PowerShell script: runs the command and exits with its code.
@@ -90,6 +113,20 @@ export interface StatelessPlan {
 	cmd: string;
 	args: string[];
 	shell: boolean;
+	/** Variables for the spawn on top of the environment; carries the command to a Windows bash. */
+	env?: Record<string, string>;
+}
+
+/**
+ * True for a bash built for Windows (Git Bash, MSYS2, Cygwin), which cannot
+ * take the command in argv — see SHELL_COMMAND_ENV_VAR. Only for a path: a
+ * bare `bash.exe` is whatever the PATH search starts, the WSL launcher
+ * included, and that one passes its command line through to WSL.
+ */
+export function needsCommandEnv(shell: string, platformName: string = process.platform): boolean {
+	if (platformName !== "win32" || !win32.isAbsolute(shell)) return false;
+	const name = win32.basename(shell).toLowerCase();
+	return (name === "bash" || name === "bash.exe") && !isWslLauncher(shell);
 }
 
 /**
@@ -98,9 +135,15 @@ export interface StatelessPlan {
  *
  *  - powershell: `-EncodedCommand` (byte-exact, exit code propagated)
  *  - cmd: `shell: true` → %ComSpec%, i.e. cmd.exe itself — identical to the pin
- *  - bash/zsh/fish: `-c <command>` (argv is passed straight to the shell)
+ *  - bash/zsh/fish: `-c <command>` (argv is passed straight to the shell),
+ *    except for a bash built for Windows: the command travels in the
+ *    environment there (SHELL_COMMAND_ENV_VAR)
  */
-export function statelessPlan(command: string, resolved: ResolvedShell): StatelessPlan {
+export function statelessPlan(
+	command: string,
+	resolved: ResolvedShell,
+	platformName: string = process.platform,
+): StatelessPlan {
 	switch (resolved.shellType) {
 		case "powershell":
 			return {
@@ -117,8 +160,98 @@ export function statelessPlan(command: string, resolved: ResolvedShell): Statele
 		case "cmd":
 			return { cmd: command, args: [], shell: true };
 		default:
-			return { cmd: resolved.shell, args: ["-c", command], shell: false };
+			if (!needsCommandEnv(resolved.shell, platformName)) {
+				return { cmd: resolved.shell, args: ["-c", command], shell: false };
+			}
+			return {
+				cmd: resolved.shell,
+				args: ["-c", WINDOWS_ENV_COMMAND_RUNNER],
+				shell: false,
+				env: { [SHELL_COMMAND_ENV_VAR]: command },
+			};
 	}
+}
+
+/** What the one-shot fallback reads from a finished run. */
+export interface OneShotResult {
+	exitCode: number | null;
+	timedOut: boolean;
+	stdout: { raw: string };
+	stderr: { raw: string };
+}
+
+/**
+ * Run a one-shot plan. runCommand() takes them all but cannot pass an
+ * environment, so a plan that carries one (a Windows bash) is spawned here,
+ * with the same output cap and timeout. Whichever hits first kills the shell
+ * and settles the run; the command's own children can outlive that under Git
+ * Bash, as they can under runCommand().
+ */
+export function runStatelessPlan(plan: StatelessPlan, cwd: string, timeoutMs: number): Promise<OneShotResult> {
+	if (!plan.env) {
+		return runCommand({ cmd: plan.cmd, args: plan.args, cwd, timeout: timeoutMs, shell: plan.shell, parse: false });
+	}
+
+	return new Promise((resolve, reject) => {
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		let collected = 0;
+		let timedOut = false;
+		let stopped = false;
+
+		const child = spawn(plan.cmd, plan.args, {
+			cwd,
+			env: { ...process.env, ...plan.env },
+			// Elsewhere a group leader, so the kill below reaches its children too.
+			detached: process.platform !== "win32",
+			windowsHide: true,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+
+		// Once: the output cap keeps delivering chunks after the first stop.
+		const stop = () => {
+			if (stopped || !child.pid) return;
+			stopped = true;
+			if (!killProcessTree(child.pid).ok) child.kill();
+			// Git Bash starts a command outside the Windows process tree, where
+			// taskkill /T cannot see it. Closing our end of the pipes is what
+			// stops a command that writes, and nothing holds "close" open.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+		};
+		const collect = (target: Buffer[], chunk: Buffer) => {
+			const remaining = DEFAULT_MAX_OUTPUT_BYTES - collected;
+			if (remaining <= 0) {
+				stop();
+				return;
+			}
+			const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+			target.push(slice);
+			collected += slice.length;
+			if (slice.length !== chunk.length) stop();
+		};
+
+		const timer = setTimeout(() => {
+			timedOut = true;
+			stop();
+		}, timeoutMs);
+
+		child.once("error", (err) => {
+			clearTimeout(timer);
+			reject(new Error(`Failed to start command "${plan.cmd}": ${err.message}`));
+		});
+		child.stdout?.on("data", (chunk: Buffer) => collect(stdout, chunk));
+		child.stderr?.on("data", (chunk: Buffer) => collect(stderr, chunk));
+		child.once("close", (exitCode) => {
+			clearTimeout(timer);
+			resolve({
+				exitCode,
+				timedOut,
+				stdout: { raw: Buffer.concat(stdout).toString("utf8") },
+				stderr: { raw: Buffer.concat(stderr).toString("utf8") },
+			});
+		});
+	});
 }
 
 export function createPtyBashOperations(config: SmartTerminalConfig): BashOperations {
@@ -222,15 +355,7 @@ async function execStateless(
 	ctx: ExecContext,
 	reason: "busy" | "unavailable",
 ): Promise<{ exitCode: number | null }> {
-	const plan = statelessPlan(command, resolved);
-	const result = await runCommand({
-		cmd: plan.cmd,
-		args: plan.args,
-		cwd,
-		timeout: ctx.timeoutMs,
-		shell: plan.shell,
-		parse: false,
-	});
+	const result = await runStatelessPlan(statelessPlan(command, resolved), cwd, ctx.timeoutMs);
 
 	if (ctx.signal?.aborted) throw new Error("aborted");
 	if (result.timedOut) throw new Error(`timeout:${Math.max(1, Math.round(ctx.timeoutMs / 1000))}`);
