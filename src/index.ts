@@ -5,6 +5,9 @@
  *  - Overrides the built-in bash tool with a persistent PTY-backed session
  *    (keeps pi's native rendering/truncation via createBashTool operations).
  *  - Registers the terminal_* tool family with pi-native dynamic loading.
+ *    Only terminal_run / terminal_exec / terminal_read are declared upfront;
+ *    the rest are reached through codemode scripts or the terminal_tools
+ *    loader, which is declared only while codemode is not active.
  *  - /term live session overlay, /terminals listing, footer status line.
  *  - Injects live session state into the model context (context_with_system):
  *    sessionIds and their current cwd survive compaction.
@@ -31,6 +34,10 @@ import { buildSessionStateSection } from "./context-state.js";
 import { FOOTER_STATUS_KEY, buildFooterText } from "./footer.js";
 import { tuiHeight } from "./overlay.js";
 import { registerTerminalRenderers } from "./renderers.js";
+import type { LoaderExposure } from "./tools.js";
+
+/** The tool through which codemode scripts call tools that are not declared. */
+const CODEMODE_TOOL = "codemode";
 
 // These modules transitively import node-pty — loaded lazily in ensureLoaded().
 type LazyModules = {
@@ -40,9 +47,7 @@ type LazyModules = {
 	shell: typeof import("./shell.js");
 };
 
-export default function smartTerminalExtension(pi: ExtensionAPI) {
-	const config = loadConfigFile();
-
+export default function smartTerminalExtension(pi: ExtensionAPI, config: SmartTerminalConfig = loadConfigFile()) {
 	// pi ≥ 1.0.1: compact rendering for terminal_* calls, by NAME and
 	// independent of registration — covers deferred tools and terminal_*
 	// calls in resumed sessions / HTML exports even when the tool behind
@@ -56,6 +61,18 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 	let loadPromise: Promise<void> | null = null;
 	let footerTimer: ReturnType<typeof setInterval> | null = null;
 	let lastRegisteredCwd: string | null = null;
+	let loaderExposure: LoaderExposure = "direct";
+
+	/**
+	 * Exposure of the terminal_tools loader. While codemode is active, scripts
+	 * call every terminal tool directly and the codemode section names the
+	 * namespace, so a declared loader would only cost prompt tokens: it then
+	 * registers as script-callable and undeclared. Without codemode it is the
+	 * model's only way to the tools that are not declared, so it stays declared.
+	 */
+	function loaderExposureFor(activeTools: readonly string[]): LoaderExposure {
+		return activeTools.includes(CODEMODE_TOOL) ? "codemode" : "direct";
+	}
 
 	function ensureLoaded(): Promise<void> {
 		loadPromise ??= (async () => {
@@ -81,8 +98,9 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 		if (!modules) return;
 
 		// terminal tools + loader (idempotent re-registration per session)
-		modules.tools.registerTerminalTools(pi, config);
-		modules.tools.applyInitialActiveTools(pi, config.allToolsActive);
+		loaderExposure = loaderExposureFor(pi.getActiveTools());
+		modules.tools.registerTerminalTools(pi, config, { loaderExposure });
+		modules.tools.applyInitialActiveTools(pi, config);
 
 		// Bash override: pi's native bash tool with a persistent PTY backend.
 		// Registered per session so the tool's declared cwd matches reality.
@@ -94,15 +112,7 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 			// whole class of PowerShell/cmd trial and error. Null only when the
 			// pin is invalid — that error then surfaces on the first bash call.
 			const shellNote = modules.shell.shellGuideline(config.defaultShell);
-			pi.registerTool({
-				...bashTool,
-				promptGuidelines: [
-					...(bashTool.promptGuidelines ?? []),
-					...(shellNote ? [shellNote] : []),
-					"The bash tool runs in a persistent PTY session: working directory, environment variables and background processes persist across calls. Use terminal_list to inspect sessions and terminal_read to fetch output of commands still running.",
-					"The timeout parameter is in SECONDS. Pass a small value (e.g. 30–120) unless a command genuinely needs longer; multi-line quoted scripts are unreliable in the PTY — rewrite files with the edit/write tools instead of node -e one-liners.",
-				],
-			});
+			pi.registerTool({ ...bashTool, promptGuidelines: bashPromptGuidelines(bashTool, shellNote, config) });
 			lastRegisteredCwd = cwd;
 		}
 	}
@@ -133,6 +143,19 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 			refreshFooter(ctx.ui);
 			footerTimer = setInterval(() => refreshFooter(ctx.ui), 2000);
 		}
+	});
+
+	// Switching codemode off mid-session must not strand the model: the loader is
+	// then its only way to the tools that are not declared, so it becomes
+	// declared again. (Switching codemode on leaves a declared loader in place,
+	// which costs tokens but breaks nothing. It is script-only again in the next
+	// session that starts with codemode active.)
+	pi.on("before_agent_start", async () => {
+		if (!modules || loaderExposure !== "codemode") return;
+		const next = loaderExposureFor(pi.getActiveTools());
+		if (next === loaderExposure) return;
+		loaderExposure = next;
+		modules.tools.registerToolLoader(pi, next);
 	});
 
 	// Live session state in the model context (pi ≥ 0.87 context_with_system):
@@ -248,6 +271,29 @@ export default function smartTerminalExtension(pi: ExtensionAPI) {
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
+}
+
+/**
+ * Prompt guidelines of the bash override: pi's own, the shell dialect, and how
+ * to work with the persistent session it runs in.
+ */
+export function bashPromptGuidelines(
+	bashTool: { promptGuidelines?: string[] },
+	shellNote: string | null | undefined,
+	config: Pick<SmartTerminalConfig, "sessionStateContext">,
+): string[] {
+	// terminal_list is not declared, so name where the session ids really are.
+	const sessionsHint = config.sessionStateContext
+		? "The terminal_sessions section lists the live sessions and their ids."
+		: "List sessions with terminal_list (load it with terminal_tools unless codemode is active).";
+	return [
+		...(bashTool.promptGuidelines ?? []),
+		...(shellNote ? [shellNote] : []),
+		"The bash tool runs in a persistent PTY session: working directory, environment variables and background processes persist across calls. " +
+			sessionsHint +
+			" Use terminal_read to fetch output of commands still running.",
+		"The timeout parameter is in SECONDS. Pass a small value (e.g. 30–120) unless a command genuinely needs longer; multi-line quoted scripts are unreliable in the PTY — rewrite files with the edit/write tools instead of node -e one-liners.",
+	];
 }
 
 function loadConfigFile(): SmartTerminalConfig {

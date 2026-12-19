@@ -63,7 +63,7 @@ agent habits transfer 1:1 from Claude Code, Cursor & co.
 ## How it integrates
 
 - **bash override** — built-in `bash` transparently executes in the persistent PTY session (pi's rendering, truncation and timeouts preserved). Falls back to a one-shot shell when the session is busy with a background command.
-- **terminal tools** — 15 `terminal_*` tools matching the MCP server; extras load on demand via `terminal_tools`, the built-in `tool_search`, or a `defaultTools` pin.
+- **terminal tools** — 16 `terminal_*` tools with the payloads of the MCP server. Three are declared from the start, the rest load on demand (see [Tool catalog](#tool-catalog)).
 - **compact tool rendering** — every `terminal_*` call renders as a one-line summary with a status badge (exit code, matched pattern, session count…); on pi ≥ 1.0.1 this uses `pi.registerToolRenderer()`, so calls to deferred/unregistered tools — including `terminal_*` calls in resumed sessions and HTML exports — render compactly too.
 - **`/term`** — live session viewer (Tab / Shift+Tab switches sessions, structured header, three-zone status bar); **footer** — auto shows busy/exited states only.
 - **Shared shell** — opt-in: your `!` commands run in the agent's session too.
@@ -74,7 +74,8 @@ agent habits transfer 1:1 from Claude Code, Cursor & co.
 The tools are first-class citizens of pi's codemode ecosystem (pi ≥ 0.99):
 
 - **Namespace `smart-terminal`** — codemode scripts find the tools with
-  `searchTools()` and read usage guidance via `describeNamespace("smart-terminal")`.
+  `searchTools()` and read usage guidance via
+  `describeNamespace("smart-terminal")`. The name `terminal` is an alias.
 - **Structured results** — every tool declares an `outputSchema` and returns
   `structuredContent`; the model still receives the JSON text you know.
 - **Failure with data** — `terminal_run` (failed success criteria), `terminal_wait`
@@ -84,18 +85,16 @@ The tools are first-class citizens of pi's codemode ecosystem (pi ≥ 0.99):
 - **Annotations** — observers (`terminal_read/list/wait/watch/get_history/run_paged`)
   carry `readOnlyHint`, `terminal_stop` / `terminal_write_file` carry
   `destructiveHint`, so permission extensions can gate them accordingly.
-- **Deferred extras** — the 8 extra tools register with `exposure: "deferred":
-  callable by codemode scripts and findable by the built-in `tool_search` at any
-  time, but never auto-declared to the model. Activate them with the
-  `terminal_tools` loader, or pin e.g. `"defaultTools": ["+terminal_watch"]`
-  (a pin survives; pi ≥ 0.99.2 re-enables it via `/reload` too).
+- **On-demand tools** — everything but the core three registers undeclared.
+  [Tool catalog](#tool-catalog) explains how the model reaches them and how
+  to declare the ones you need in every turn.
 - **Compact rendering (pi ≥ 1.0.1)** — `pi.registerToolRenderer()` draws every
   `terminal_*` call as a one-line summary plus a status badge: exit code and
   drifted cwd for `terminal_exec`/`terminal_retry`, match result for
   `terminal_wait`/`terminal_watch`, session count for `terminal_list`,
   colored `+`/`−` stats for `terminal_diff`. Because the resolver works by
-  tool name rather than registration, it also renders calls to deferred tools
-  that were never activated, and `terminal_*` calls in resumed sessions and
+  tool name rather than registration, it also renders calls to tools that
+  were never declared, and `terminal_*` calls in resumed sessions and
   HTML exports — even when the tool behind them is not registered (rendering
   is display-only and independent of the native PTY chain). On older pi the
   registration is skipped and pi's default rendering applies.
@@ -128,6 +127,7 @@ the package if needed).
 	"footer": "auto",
 	"defaultShell": null,
 	"allToolsActive": false,
+	"declaredTools": [],
 	"sessionStateContext": true
 }
 ```
@@ -139,7 +139,8 @@ the package if needed).
 | `bashTimeoutMs` | `600000` | Hard cap when the model passes no timeout. |
 | `footer` | `"auto"` | Footer status line: `"auto"` (only while a command runs or a session exited), `"minimal"` (always-on glyph + count, e.g. `⏵ 2`), `"full"` (verbose id/name/cwd line), `"off"`. `true`/`false` still work (= `full`/`off`). |
 | `defaultShell` | `null` | Force the shell for every session in this process; `null` = auto-detect (`pwsh > powershell > cmd` on Windows, `$SHELL > bash > sh` elsewhere). The `PI_TERMINAL_SHELL` env var wins over this key. |
-| `allToolsActive` | `false` | Register all 15 tools with full schemas instead of lazy loading extras. |
+| `allToolsActive` | `false` | Declare all 16 terminal tools from the start, instead of leaving the undeclared ones to scripts and the loader. |
+| `declaredTools` | `[]` | Terminal tools to declare from the start, next to `terminal_run`, `terminal_exec` and `terminal_read`. Use it where neither codemode nor `terminal_tools` can run (see [Tool catalog](#tool-catalog)). |
 | `sessionStateContext` | `true` | Inject live session state (ids, cwd, busy) into the model context each request — survives compaction. |
 
 ## How the bash override behaves
@@ -255,18 +256,49 @@ with `terminal_write`, or abort with `terminal_send_key("ctrl+c")`.
 
 ## Tool catalog
 
-**Active from the start:** `terminal_start`, `terminal_exec`, `terminal_run`,
-`terminal_read`, `terminal_write`, `terminal_wait`, `terminal_stop`,
-`terminal_list`, plus the `terminal_tools` loader.
+All 16 `terminal_*` tools keep the payloads of the smart-terminal-mcp tools, so
+agent habits transfer 1:1 between pi and MCP clients. What changed is how many
+of them the model sees up front. Their schemas used to cost about 1,300 prompt
+tokens per request. Now the three declared tools cost about 630.
 
-**Deferred (load on demand):** `terminal_run_paged`, `terminal_retry`,
-`terminal_diff`, `terminal_resize`, `terminal_send_key`, `terminal_get_history`,
-`terminal_write_file`, `terminal_watch`. Codemode scripts can call them as-is;
-`tool_search` finds them; `terminal_tools` or a `defaultTools` pin activates
-them for the model.
+| Group | Tools | Declared from the start? | How the model reaches them |
+|---|---|---|---|
+| **Core** | `terminal_run`, `terminal_exec`, `terminal_read` | Yes | Direct calls. |
+| **Session controls** | `terminal_start`, `terminal_write`, `terminal_wait`, `terminal_stop`, `terminal_list` | No (`exposure: "codemode"`) | Codemode scripts such as `tools.terminal_stop(...)`, or direct calls once a path below declared them. |
+| **Extras** | `terminal_run_paged`, `terminal_retry`, `terminal_diff`, `terminal_resize`, `terminal_send_key`, `terminal_get_history`, `terminal_write_file`, `terminal_watch` | No (`exposure: "deferred"`) | Same as the session controls. |
+| **Loader** | `terminal_tools` | Only while codemode is off | Declares any tool of the two groups above by name. |
 
-Payload shapes are identical to the smart-terminal-mcp tools, so agent habits
-transfer 1:1 between pi and MCP clients.
+Every tool stays reachable, because there is a path for each setup:
+
+- **Codemode active** (`defaultTools` contains `+codemode`): scripts call every
+  tool directly. The `codemode` prompt section lists the `smart-terminal`
+  namespace in one line, and `api("smart-terminal")` shows the tools. The
+  loader is not declared here, because it would only cost tokens.
+- **Codemode off**: `terminal_tools` is declared. Its description names the
+  loadable tools, and a call with `names` declares the ones you ask for.
+- **`tool_search` active**: it finds and declares tools of both undeclared
+  groups.
+- **`declaredTools` setting**: declares the listed tools from the start, next
+  to the core three. Use it when a tool must be callable directly in every
+  turn. One case: pi-schedule allows only a fixed set of tool names in
+  scheduled `read_only` turns (`terminal_read`, `terminal_list`,
+  `terminal_wait`) and blocks both `codemode` and `terminal_tools`. To keep
+  `terminal_wait` and `terminal_list` available there, set
+  `"declaredTools": ["terminal_wait", "terminal_list"]`. Their schemas then
+  cost prompt tokens again.
+- **`allToolsActive` setting**: declares all 16 tools.
+
+Good to know:
+
+- **`defaultTools` and `--tools` pins do not reach these tools.** pi drops a
+  pinned name until the tool is registered, and this extension registers its
+  tools in `session_start`. Use `declaredTools` instead.
+- **Resumed sessions keep their loadout.** A session that started before this
+  change recorded its tools in the transcript, so pi goes on declaring them
+  there. The smaller set applies to new sessions.
+- **`codemode.inlineBudget` above 0** lets pi inline the session controls'
+  declarations into the `codemode` section, up to that budget. This re-spends
+  part of the saving, in exchange for seeing the tools without an `api()` call.
 
 ## Relationship to smart-terminal-mcp
 

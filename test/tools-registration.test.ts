@@ -1,85 +1,160 @@
 import { describe, expect, it } from "vitest";
 
 import {
-	CORE_TOOLS,
+	ALL_TOOL_NAMES,
+	CODEMODE_TOOLS,
+	DIRECT_TOOLS,
 	EXTRA_TOOLS,
+	LOADABLE_TOOLS,
 	TERMINAL_NAMESPACE,
 	applyInitialActiveTools,
+	registerToolLoader,
 	registerTerminalTools,
 } from "../src/tools.js";
+import { DEFAULT_CONFIG, type SmartTerminalConfig } from "../src/config.js";
 import { runtime } from "../src/runtime.js";
-import smartTerminalExtension from "../src/index.js";
+import smartTerminalExtension, { bashPromptGuidelines } from "../src/index.js";
 
 interface RegisteredTool {
 	name: string;
+	description: string;
 	exposure?: string;
-	namespace?: { name: string };
+	namespace?: { name: string; aliases?: readonly string[] };
 	annotations?: Record<string, boolean | undefined>;
 	outputSchema?: unknown;
 	parameters?: unknown;
 	execute: (id: string, params: unknown) => Promise<unknown>;
 }
 
-function fakePi() {
-	const tools: RegisteredTool[] = [] as never as RegisteredTool[];
-	const handlers = new Map<string, Array<(event: never, ctx: never) => Promise<unknown>>>();
-	let active: string[] = [];
+type Handler = (event: never, ctx: never) => Promise<unknown>;
+
+/**
+ * Mock ExtensionAPI with pi's registration semantics: registering a `direct`
+ * or `model-only` tool activates it (declares it), the other exposures do not,
+ * and a tool registered again replaces the earlier definition. `seeded` is the
+ * active set before the extension registers anything (defaultTools, --tools).
+ */
+function fakePi(seeded: readonly string[] = ["bash", "read", "edit", "write"]) {
+	const tools = new Map<string, RegisteredTool>();
+	const registrations = new Map<string, number>();
+	const handlers = new Map<string, Handler[]>();
+	let active: string[] = [...seeded];
 	const pi = {
 		registerTool: (tool: RegisteredTool) => {
-			tools.push(tool);
+			tools.set(tool.name, tool);
+			registrations.set(tool.name, (registrations.get(tool.name) ?? 0) + 1);
 			if (!tool.exposure || tool.exposure === "direct" || tool.exposure === "model-only") {
 				active = [...new Set([...active, tool.name])];
 			}
 		},
 		registerCommand: () => {},
-		on: (type: string, handler: (event: never, ctx: never) => Promise<unknown>) => {
+		registerToolRenderer: () => {},
+		on: (type: string, handler: Handler) => {
 			const list = handlers.get(type) ?? [];
 			list.push(handler);
 			handlers.set(type, list);
 		},
-		getAllTools: () => tools.map((t) => ({ name: t.name, description: t.name })),
+		getAllTools: () => [...tools.values()].map((t) => ({ name: t.name, description: t.description })),
 		getActiveTools: () => [...active],
 		setActiveTools: (names: string[]) => {
 			active = [...names];
 		},
+		setStatus: () => {},
 		__tools: tools,
+		__registrations: registrations,
 		__handlers: handlers,
-		__active: () => active,
 	};
 	return pi;
 }
 
-describe("registerTerminalTools (pi ≥ 0.99 metadata)", () => {
-	const pi = fakePi();
-	registerTerminalTools(pi as never);
-	const tools = pi.__tools;
-	const byName = new Map(tools.map((t) => [t.name, t]));
+/** A tool's exposure with pi's default applied. */
+function exposureOf(tool: RegisteredTool | undefined): string {
+	return tool?.exposure ?? "direct";
+}
 
-	it("registers the full catalog (8 core + 8 extras + loader)", () => {
-		expect(tools.map((t) => t.name).sort()).toEqual(
-			[...CORE_TOOLS, ...EXTRA_TOOLS, "terminal_tools"].sort(),
-		);
+/** Tokens pi estimates for a declared tool: pi-ai's estimateToolsTokens. */
+const CHARS_PER_TOKEN = 3.5;
+function declarationTokens(tool: RegisteredTool): number {
+	const declaration = {
+		name: tool.name,
+		description: tool.description,
+		parameters: JSON.parse(JSON.stringify(tool.parameters)),
+	};
+	return Math.ceil(JSON.stringify(declaration).length / CHARS_PER_TOKEN);
+}
+
+function declaredTokens(pi: ReturnType<typeof fakePi>, loaderExposure: "direct" | "codemode"): number {
+	registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure });
+	return pi
+		.getActiveTools()
+		.filter((name) => pi.__tools.has(name))
+		.reduce((total, name) => total + declarationTokens(pi.__tools.get(name)!), 0);
+}
+
+/** The active set as a sorted list: registration order is not part of the contract. */
+function sortedActive(pi: ReturnType<typeof fakePi>): string[] {
+	return [...pi.getActiveTools()].sort();
+}
+
+/** Drive the extension through session_start with an explicit config. */
+async function startSession(pi: ReturnType<typeof fakePi>, config: SmartTerminalConfig = DEFAULT_CONFIG) {
+	smartTerminalExtension(pi as never, { ...config });
+	const ctx = { cwd: process.cwd(), hasUI: false, ui: { setStatus: () => {}, notify: () => {} } };
+	for (const handler of pi.__handlers.get("session_start") ?? []) {
+		await handler({ cwd: process.cwd(), reason: "startup" } as never, ctx as never);
+	}
+}
+
+async function shutdown(pi: ReturnType<typeof fakePi>) {
+	for (const handler of pi.__handlers.get("session_shutdown") ?? []) {
+		await handler({} as never, {} as never);
+	}
+}
+
+describe("registerTerminalTools (exposure model)", () => {
+	const pi = fakePi([]);
+	registerTerminalTools(pi as never);
+	const tools = [...pi.__tools.values()];
+	const byName = pi.__tools;
+
+	it("registers the full catalog (16 session tools + loader)", () => {
+		expect(tools.map((t) => t.name).sort()).toEqual([...ALL_TOOL_NAMES, "terminal_tools"].sort());
+		expect(ALL_TOOL_NAMES).toEqual([...DIRECT_TOOLS, ...CODEMODE_TOOLS, ...EXTRA_TOOLS]);
+		expect(ALL_TOOL_NAMES).toHaveLength(16);
+	});
+
+	it("declares only terminal_run, terminal_exec, terminal_read and the loader from the start", () => {
+		expect(sortedActive(pi)).toEqual([...DIRECT_TOOLS, "terminal_tools"].sort());
+		for (const name of DIRECT_TOOLS) expect(exposureOf(byName.get(name)), name).toBe("direct");
+		// Nothing else is declared, so its schema never reaches the prompt.
+		expect(pi.getActiveTools()).not.toContain("terminal_start");
+		expect(pi.getActiveTools()).not.toContain("terminal_stop");
+	});
+
+	it("keeps every other tool callable from codemode scripts", () => {
+		for (const name of CODEMODE_TOOLS) expect(byName.get(name)?.exposure, name).toBe("codemode");
+		for (const name of EXTRA_TOOLS) expect(byName.get(name)?.exposure, name).toBe("deferred");
+		expect(LOADABLE_TOOLS).toEqual([...CODEMODE_TOOLS, ...EXTRA_TOOLS]);
 	});
 
 	it("puts every tool in the smart-terminal namespace", () => {
 		for (const tool of tools) {
 			expect(tool.namespace?.name, tool.name).toBe(TERMINAL_NAMESPACE.name);
 		}
-		expect(TERMINAL_NAMESPACE.instructions?.length).toBeGreaterThan(50);
+		// The tools are named terminal_*: scripts looking them up that way find the namespace.
+		expect(TERMINAL_NAMESPACE.aliases).toContain("terminal");
+	});
+
+	it("keeps the namespace instructions short enough for codemode to show them unprompted", () => {
+		// codemode prints namespace instructions of up to 400 characters in every
+		// api() answer that mentions the namespace; longer ones cost a second call.
+		expect(TERMINAL_NAMESPACE.instructions?.replace(/\s+/g, " ").length).toBeLessThanOrEqual(400);
+		expect(TERMINAL_NAMESPACE.description).toMatch(/start.*wait.*stop/);
 	});
 
 	it("declares an outputSchema on every tool", () => {
 		for (const tool of tools) {
 			expect(tool.outputSchema, tool.name).toBeDefined();
-		}
-	});
-
-	it("keeps core tools direct and extras deferred (codemode-callable, tool_search-findable)", () => {
-		for (const name of CORE_TOOLS) {
-			expect(byName.get(name)?.exposure ?? "direct", name).toBe("direct");
-		}
-		for (const name of EXTRA_TOOLS) {
-			expect(byName.get(name)?.exposure, name).toBe("deferred");
 		}
 	});
 
@@ -100,7 +175,7 @@ describe("registerTerminalTools (pi ≥ 0.99 metadata)", () => {
 	});
 
 	it("exposes since on terminal_wait and tolerates pre-1.2.40 results", () => {
-		const wait = byName.get("terminal_wait")! as {
+		const wait = byName.get("terminal_wait")! as unknown as {
 			parameters?: { properties?: Record<string, { type?: string }> };
 			outputSchema?: { properties?: Record<string, { type?: string | string[] }> };
 		};
@@ -110,46 +185,213 @@ describe("registerTerminalTools (pi ≥ 0.99 metadata)", () => {
 		expect(wait.outputSchema?.properties?.position).toMatchObject({ type: "number" });
 		expect(JSON.stringify(wait.outputSchema)).not.toMatch(/"required"\s*:\s*\[[^\]]*"position"/);
 	});
+});
 
-	it("returns structuredContent alongside the JSON text content", async () => {
-		const loader = byName.get("terminal_tools")!;
+describe("terminal_tools loader", () => {
+	it("is declared by default and script-callable only on request", () => {
+		const declared = fakePi();
+		registerTerminalTools(declared as never);
+		expect(exposureOf(declared.__tools.get("terminal_tools"))).toBe("direct");
+		expect(declared.getActiveTools()).toContain("terminal_tools");
+
+		const bridged = fakePi(["codemode"]);
+		registerTerminalTools(bridged as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
+		expect(bridged.__tools.get("terminal_tools")?.exposure).toBe("codemode");
+		expect(bridged.getActiveTools()).not.toContain("terminal_tools");
+	});
+
+	it("replaces the loader instead of duplicating it when re-registered", () => {
+		const pi = fakePi(["codemode"]);
+		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
+		// codemode switched off: the loader becomes declared again.
+		registerToolLoader(pi as never, "direct");
+		expect(exposureOf(pi.__tools.get("terminal_tools"))).toBe("direct");
+		expect(pi.getActiveTools()).toContain("terminal_tools");
+		expect(pi.__registrations.get("terminal_tools")).toBe(2);
+		expect([...pi.__tools.keys()].filter((name) => name === "terminal_tools")).toHaveLength(1);
+	});
+
+	it("lists every loadable tool with its description", async () => {
+		const pi = fakePi();
+		registerTerminalTools(pi as never);
+		const loader = pi.__tools.get("terminal_tools")!;
 		const result = (await loader.execute("t1", { list: true })) as {
 			content: Array<{ type: string; text: string }>;
-			structuredContent: { tools: Array<{ name: string }> };
+			structuredContent: { tools: Array<{ name: string; description: string }> };
 		};
 		expect(result.content[0]?.type).toBe("text");
-		expect(JSON.parse(result.content[0].text).tools).toHaveLength(EXTRA_TOOLS.length);
-		expect(result.structuredContent.tools.map((t) => t.name)).toEqual([...EXTRA_TOOLS]);
+		expect(JSON.parse(result.content[0].text).tools).toHaveLength(LOADABLE_TOOLS.length);
+		expect(result.structuredContent.tools.map((t) => t.name)).toEqual([...LOADABLE_TOOLS]);
+		expect(result.structuredContent.tools.every((t) => t.description.length > 0)).toBe(true);
+		expect(loader.description).toContain(LOADABLE_TOOLS.join(", "));
+	});
+
+	it("declares session controls and extras on demand", async () => {
+		const pi = fakePi();
+		registerTerminalTools(pi as never);
+		const loader = pi.__tools.get("terminal_tools")!;
+		const activate = async (names: string[]) =>
+			(await loader.execute("t1", { names })) as {
+				structuredContent: { activated: string[]; alreadyActive: string[] };
+			};
+
+		const first = await activate(["terminal_stop", "terminal_watch"]);
+		expect(first.structuredContent.activated).toEqual(["terminal_stop", "terminal_watch"]);
+		expect(pi.getActiveTools()).toEqual(expect.arrayContaining(["terminal_stop", "terminal_watch"]));
+		// Still declared for the declared tools; the loader never drops anything.
+		expect(pi.getActiveTools()).toEqual(expect.arrayContaining([...DIRECT_TOOLS]));
+
+		const again = await activate(["terminal_stop"]);
+		expect(again.structuredContent).toEqual({ activated: [], alreadyActive: ["terminal_stop"] });
+	});
+
+	it("rejects names that are not loadable and names the available ones", async () => {
+		const pi = fakePi();
+		registerTerminalTools(pi as never);
+		const loader = pi.__tools.get("terminal_tools")!;
+		await expect(loader.execute("t1", { names: ["terminal_read", "terminal_bogus"] })).rejects.toThrow(
+			/Unknown or non-loadable tools: terminal_read, terminal_bogus\. Available: terminal_start,/,
+		);
+		expect(pi.getActiveTools()).not.toContain("terminal_bogus");
 	});
 });
 
-describe("applyInitialActiveTools (deferred extras)", () => {
-	it("leaves the active set untouched by default (user pins survive)", () => {
-		const pi = fakePi();
+describe("applyInitialActiveTools", () => {
+	const dormant = { allToolsActive: false, declaredTools: [] };
+
+	it("leaves the active set untouched by default", () => {
+		const pi = fakePi([]);
 		registerTerminalTools(pi as never);
-		pi.setActiveTools(["terminal_start", "terminal_watch"]); // user pin
-		applyInitialActiveTools(pi as never, false);
-		expect(pi.__active()).toEqual(["terminal_start", "terminal_watch"]);
+		pi.setActiveTools(["terminal_exec", "terminal_watch"]); // e.g. a restored session
+		applyInitialActiveTools(pi as never, dormant);
+		expect(sortedActive(pi)).toEqual(["terminal_exec", "terminal_watch"]);
 	});
 
-	it("activates every extra tool when allToolsActive is set", () => {
+	it("declares the tools listed in declaredTools, and only those", () => {
+		const pi = fakePi(["codemode"]);
+		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
+		applyInitialActiveTools(pi as never, {
+			allToolsActive: false,
+			declaredTools: ["terminal_wait", "not_a_tool", "terminal_list", "terminal_exec"],
+		});
+		expect(sortedActive(pi)).toEqual(
+			["codemode", ...DIRECT_TOOLS, "terminal_wait", "terminal_list"].sort(),
+		);
+	});
+
+	it("declares every loadable tool when allToolsActive is set", () => {
+		const pi = fakePi([]);
+		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
+		applyInitialActiveTools(pi as never, { allToolsActive: true, declaredTools: [] });
+		// The script-only loader stays undeclared: nothing is left to load.
+		expect(sortedActive(pi)).toEqual([...DIRECT_TOOLS, ...LOADABLE_TOOLS].sort());
+	});
+});
+
+describe("prompt cost (pi estimates a declared tool as JSON.stringify({ name, description, parameters }).length / 3.5)", () => {
+	it("stays within the declared-schema budgets", () => {
+		// The old layout declared 9 tools: 1,309 tokens.
+		const withCodemode = declaredTokens(fakePi(["codemode"]), "codemode");
+		const withoutCodemode = declaredTokens(fakePi(), "direct");
+		// Measured at introduction: terminal_run 232 + terminal_exec 258 + terminal_read 143.
+		expect(withCodemode).toBeLessThanOrEqual(633);
+		// Plus terminal_tools, the only declared way to the other tools without codemode.
+		const loader = fakePi();
+		registerTerminalTools(loader as never);
+		const loaderTokens = declarationTokens(loader.__tools.get("terminal_tools")!);
+		expect(loaderTokens).toBeLessThanOrEqual(180);
+		expect(withoutCodemode).toBe(withCodemode + loaderTokens);
+	});
+});
+
+describe("loader exposure follows codemode", () => {
+	it("keeps the loader undeclared while codemode is active", async () => {
+		const pi = fakePi(["bash", "codemode"]);
+		await startSession(pi);
+		try {
+			expect(pi.__tools.get("terminal_tools")?.exposure).toBe("codemode");
+			expect(sortedActive(pi)).toEqual(["bash", "codemode", ...DIRECT_TOOLS].sort());
+			expect(pi.__tools.get("terminal_stop")?.exposure).toBe("codemode");
+		} finally {
+			await shutdown(pi);
+		}
+	});
+
+	it("declares the loader when codemode is off", async () => {
 		const pi = fakePi();
-		registerTerminalTools(pi as never);
-		applyInitialActiveTools(pi as never, true);
-		expect(pi.__active().sort()).toEqual([...CORE_TOOLS, "terminal_tools", ...EXTRA_TOOLS].sort());
+		await startSession(pi);
+		try {
+			expect(exposureOf(pi.__tools.get("terminal_tools"))).toBe("direct");
+			expect(sortedActive(pi)).toEqual(
+				["bash", "read", "edit", "write", ...DIRECT_TOOLS, "terminal_tools"].sort(),
+			);
+		} finally {
+			await shutdown(pi);
+		}
+	});
+
+	it("declares the tools of declaredTools next to the core tools", async () => {
+		const pi = fakePi(["bash", "codemode"]);
+		await startSession(pi, { ...DEFAULT_CONFIG, declaredTools: ["terminal_wait", "terminal_list"] });
+		try {
+			expect(sortedActive(pi)).toEqual(["bash", "codemode", ...DIRECT_TOOLS, "terminal_wait", "terminal_list"].sort());
+		} finally {
+			await shutdown(pi);
+		}
+	});
+
+	it("declares the loader again when codemode is switched off before a run", async () => {
+		const pi = fakePi(["bash", "codemode"]);
+		await startSession(pi);
+		try {
+			expect(pi.__registrations.get("terminal_tools")).toBe(1);
+			// Unchanged state: no re-registration.
+			for (const handler of pi.__handlers.get("before_agent_start") ?? []) {
+				await handler({ type: "before_agent_start" } as never, {} as never);
+			}
+			expect(pi.__registrations.get("terminal_tools")).toBe(1);
+
+			pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "codemode"));
+			for (const handler of pi.__handlers.get("before_agent_start") ?? []) {
+				await handler({ type: "before_agent_start" } as never, {} as never);
+			}
+			expect(exposureOf(pi.__tools.get("terminal_tools"))).toBe("direct");
+			expect(pi.getActiveTools()).toContain("terminal_tools");
+		} finally {
+			await shutdown(pi);
+		}
+	});
+});
+
+describe("bash prompt guidelines", () => {
+	const base = { promptGuidelines: ["pi guideline"] };
+
+	it("sends the model to the terminal_sessions section, not to the undeclared terminal_list", () => {
+		const guidelines = bashPromptGuidelines(base, "shell note", { sessionStateContext: true });
+		expect(guidelines[0]).toBe("pi guideline");
+		expect(guidelines[1]).toBe("shell note");
+		const session = guidelines.find((g) => g.includes("persistent PTY session"));
+		expect(session).toContain("terminal_sessions");
+		expect(session).toContain("terminal_read");
+		expect(guidelines.join("\n")).not.toContain("terminal_list");
+	});
+
+	it("names the loader when the session state is not in the context", () => {
+		const guidelines = bashPromptGuidelines(base, null, { sessionStateContext: false });
+		const session = guidelines.find((g) => g.includes("persistent PTY session"));
+		expect(session).toContain("terminal_list");
+		expect(session).toContain("terminal_tools");
+		expect(session).not.toContain("terminal_sessions");
+		// No shell note → no empty bullet.
+		expect(guidelines).toHaveLength(3);
 	});
 });
 
 describe("context_with_system session-state injection", () => {
 	it("appends a trailing terminal_sessions system message, leading prompt untouched", async () => {
 		const pi = fakePi();
-		smartTerminalExtension(pi as never);
-
+		await startSession(pi);
 		// session_start loads the module chain lazily; then stub the manager.
-		const fakeUiCtx = { hasUI: false, ui: { setStatus: () => {}, notify: () => {} } };
-		for (const handler of pi.__handlers.get("session_start") ?? []) {
-			await handler({ cwd: process.cwd() } as never, fakeUiCtx as never);
-		}
 		runtime.manager = {
 			list: () => [
 				{
@@ -170,10 +412,9 @@ describe("context_with_system session-state injection", () => {
 			const handler = pi.__handlers.get("context_with_system")?.[0];
 			expect(handler).toBeDefined();
 
-			const result = (await handler!(
-				{ type: "context_with_system", messages: [leading, user] } as never,
-				{} as never,
-			)) as { messages: Array<Record<string, unknown>> };
+			const result = (await handler!({ type: "context_with_system", messages: [leading, user] } as never, {} as never)) as {
+				messages: Array<Record<string, unknown>>;
+			};
 
 			expect(result.messages).toHaveLength(3);
 			expect(result.messages[0]).toBe(leading); // prompt stays at index 0
@@ -188,33 +429,20 @@ describe("context_with_system session-state injection", () => {
 			expect(injected.sections.terminal_sessions).toContain("cwd=C:/repo");
 			expect(typeof injected.timestamp).toBe("number");
 		} finally {
-			for (const handler of pi.__handlers.get("session_shutdown") ?? []) {
-				await handler({} as never, {} as never);
-			}
+			await shutdown(pi);
 		}
 	});
 
 	it("injects nothing when no live sessions exist", async () => {
 		const pi = fakePi();
-		smartTerminalExtension(pi as never);
-		for (const handler of pi.__handlers.get("session_start") ?? []) {
-			await handler(
-				{ cwd: process.cwd() } as never,
-				{ hasUI: false, ui: { setStatus: () => {}, notify: () => {} } } as never,
-			);
-		}
+		await startSession(pi);
 		runtime.manager = { list: () => [], destroyAll: () => {} } as never;
 		try {
 			const handler = pi.__handlers.get("context_with_system")?.[0];
-			const result = await handler!(
-				{ type: "context_with_system", messages: [{ role: "system", content: "p", timestamp: 1 }] } as never,
-				{} as never,
-			);
+			const result = await handler!({ type: "context_with_system", messages: [{ role: "system", content: "p", timestamp: 1 }] } as never, {} as never);
 			expect(result).toBeUndefined();
 		} finally {
-			for (const handler of pi.__handlers.get("session_shutdown") ?? []) {
-				await handler({} as never, {} as never);
-			}
+			await shutdown(pi);
 		}
 	});
 });

@@ -17,6 +17,7 @@ describe("mergeConfig", () => {
 			footer: "minimal",
 			defaultShell: "pwsh.exe",
 			allToolsActive: true,
+			declaredTools: ["terminal_wait", "terminal_list"],
 			sessionStateContext: false,
 		});
 		expect(merged).toEqual({
@@ -26,8 +27,19 @@ describe("mergeConfig", () => {
 			footer: "minimal",
 			defaultShell: "pwsh.exe",
 			allToolsActive: true,
+			declaredTools: ["terminal_wait", "terminal_list"],
 			sessionStateContext: false,
 		});
+	});
+
+	it("keeps only non-empty strings in declaredTools", () => {
+		expect(mergeConfig({ declaredTools: ["terminal_wait", "", 42, null, "terminal_list"] }).declaredTools).toEqual([
+			"terminal_wait",
+			"terminal_list",
+		]);
+		// A malformed value falls back to the default instead of throwing at session start.
+		expect(mergeConfig({ declaredTools: "terminal_wait" }).declaredTools).toEqual([]);
+		expect(mergeConfig({ declaredTools: {} }).declaredTools).toEqual([]);
 	});
 
 	it("maps boolean footer values for backward compatibility", () => {

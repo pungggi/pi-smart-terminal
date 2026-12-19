@@ -14,13 +14,19 @@
  *    describeNamespace() discover them as one group);
  *  - `annotations` carry MCP-style hints (read-only observers vs the
  *    destructive terminal_stop) for permission extensions;
- *  - extra tools register with exposure "deferred": callable by codemode
- *    scripts and findable by the built-in tool_search at any time, but
- *    never auto-declared to the model. The terminal_tools loader (and
- *    defaultTools/--tools pins) still activate them on demand.
+ *  - only the tools sessions reach for most are declared to the model up
+ *    front (DIRECT_TOOLS). The rest register with a non-declared exposure
+ *    (CODEMODE_TOOLS, EXTRA_TOOLS), which keeps their schemas out of every
+ *    prompt while codemode scripts, tool_search, the terminal_tools loader
+ *    and the `declaredTools` / `allToolsActive` settings still reach them.
  */
 
-import type { AgentToolResult, ExtensionAPI, ToolAnnotations, ToolNamespace } from "@earendil-works/pi-coding-agent";
+import type {
+	AgentToolResult,
+	ExtensionAPI,
+	ToolAnnotations,
+	ToolNamespace,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 /**
@@ -63,19 +69,32 @@ import { clearAgentSession, ensureManager } from "./runtime.js";
 import { getResolvedShell, sessionShell } from "./shell.js";
 import { assertPagedCommandIsReadOnly } from "./command-guards.js";
 
-/** Core tools are active from the start. */
-export const CORE_TOOLS = [
+/**
+ * Declared to the model from the start (default exposure). Sessions reach for
+ * these in almost every turn, so routing them through a script or the loader
+ * would cost more than their schemas do.
+ */
+export const DIRECT_TOOLS = ["terminal_run", "terminal_exec", "terminal_read"] as const;
+
+/**
+ * Session controls, exposure "codemode": callable from codemode scripts as
+ * soon as they are registered, declared to the model only once something
+ * declares them (terminal_tools loader, tool_search, `declaredTools` or
+ * `allToolsActive` setting). Their schemas stay out of the prompt until a
+ * session needs them.
+ */
+export const CODEMODE_TOOLS = [
 	"terminal_start",
-	"terminal_exec",
-	"terminal_run",
-	"terminal_read",
 	"terminal_write",
 	"terminal_wait",
 	"terminal_stop",
 	"terminal_list",
 ] as const;
 
-/** Extra tools: exposure "deferred" — codemode-callable, tool_search-findable, activated on demand. */
+/**
+ * Extras, exposure "deferred": reached like CODEMODE_TOOLS, but the codemode
+ * prompt section lists only their namespace, never their declarations.
+ */
 export const EXTRA_TOOLS = [
 	"terminal_run_paged",
 	"terminal_retry",
@@ -87,21 +106,34 @@ export const EXTRA_TOOLS = [
 	"terminal_watch",
 ] as const;
 
-export const ALL_TOOL_NAMES = [...CORE_TOOLS, ...EXTRA_TOOLS] as const;
+/** The tools `terminal_tools` can declare on demand. */
+export const LOADABLE_TOOLS = [...CODEMODE_TOOLS, ...EXTRA_TOOLS] as const;
 
-/** Namespace for codemode discovery (searchTools / describeNamespace). */
+/** Every session tool. The `terminal_tools` loader is not part of the family. */
+export const ALL_TOOL_NAMES = [...DIRECT_TOOLS, ...CODEMODE_TOOLS, ...EXTRA_TOOLS] as const;
+
+/**
+ * Namespace for codemode discovery: the codemode prompt section lists it in
+ * one line, and `api("smart-terminal")` shows the tools.
+ */
 export const TERMINAL_NAMESPACE: ToolNamespace = {
 	name: "smart-terminal",
+	// The tools are named terminal_*: scripts looking the family up by that
+	// spelling find it too.
+	aliases: ["terminal"],
+	// The one line the codemode prompt section shows for the whole family, so
+	// it names what the undeclared tools can do.
 	description:
-		"Persistent PTY terminal sessions: shell cwd, environment and background processes survive across tool calls.",
+		"Persistent PTY terminal sessions: start, write to, wait on, list and stop sessions; shell cwd, environment and background processes survive across tool calls.",
+	// Kept short on purpose: codemode shows namespace instructions of up to
+	// 400 characters in every api() answer, longer ones only on request.
 	instructions: [
-		"Persistent PTY terminal sessions. One session = one live shell: cwd, environment variables and background processes persist across calls.",
-		"Start with terminal_start once, then pass the returned sessionId to terminal_exec / terminal_read / terminal_write.",
-		"terminal_read accepts `since` (byte position from the previous read) for incremental output; re-dumping whole logs wastes context.",
-		"terminal_wait matches only NEW output by default (the echoed command line never matches); pass `since` to scan retained history from a position.",
-		"Long-running processes (dev servers, watchers): start them, then poll incrementally with terminal_read, or block until a pattern with terminal_wait / terminal_watch.",
-		"terminal_stop kills the whole process group of a session; use it to clean up dev servers.",
-	].join("\n"),
+		"Persistent PTY sessions: cwd, env and background processes survive across calls.",
+		"Pass the sessionId from terminal_start, or from the terminal_sessions context section.",
+		"Read incrementally with terminal_read `since`; re-dumping whole logs wastes context.",
+		"terminal_wait matches only NEW output by default.",
+		"terminal_stop kills the session's whole process group.",
+	].join(" "),
 };
 
 /** MCP-style hints for permission extensions. */
@@ -177,6 +209,7 @@ const sessionInfoSchema = Type.Object({
 export function registerTerminalTools(
 	pi: ExtensionAPI,
 	config: SmartTerminalConfig = DEFAULT_CONFIG,
+	options: { loaderExposure?: LoaderExposure } = {},
 ): void {
 	// --- terminal_start ---
 	pi.registerTool({
@@ -186,6 +219,7 @@ export function registerTerminalTools(
 			"Start a new interactive terminal session (auto-detects the shell, or follows the PI_TERMINAL_SHELL / defaultShell pin). Returns sessionId.",
 		promptSnippet: "Start persistent interactive terminal sessions",
 		namespace: TERMINAL_NAMESPACE,
+		exposure: "codemode",
 		annotations: ANNOTATION_MUTATING,
 		outputSchema: Type.Object({
 			sessionId: Type.String(),
@@ -353,6 +387,7 @@ export function registerTerminalTools(
 		description: "Write raw data to a session (prompts, REPLs). Interprets \\r \\n \\t escapes.",
 		promptSnippet: "Write raw input into terminal sessions",
 		namespace: TERMINAL_NAMESPACE,
+		exposure: "codemode",
 		annotations: ANNOTATION_EXEC,
 		outputSchema: Type.Object({
 			success: Type.Boolean(),
@@ -379,6 +414,7 @@ export function registerTerminalTools(
 			"Wait for a pattern in NEW session output (echoed input never matches). Use instead of poll loops.",
 		promptSnippet: "Wait for patterns in terminal output instead of polling",
 		namespace: TERMINAL_NAMESPACE,
+		exposure: "codemode",
 		annotations: ANNOTATION_READ_ONLY,
 		outputSchema: Type.Object({
 			output: Type.String(),
@@ -421,6 +457,7 @@ export function registerTerminalTools(
 		description: "Stop a session. Optionally return a tail snapshot and/or write a transcript to disk.",
 		promptSnippet: "Stop terminal sessions, optionally snapshotting output",
 		namespace: TERMINAL_NAMESPACE,
+		exposure: "codemode",
 		annotations: ANNOTATION_DESTRUCTIVE,
 		outputSchema: Type.Object({
 			success: Type.Boolean(),
@@ -479,6 +516,7 @@ export function registerTerminalTools(
 		description: "List active terminal sessions (id, cwd, busy, alive).",
 		promptSnippet: "List active terminal sessions",
 		namespace: TERMINAL_NAMESPACE,
+		exposure: "codemode",
 		annotations: ANNOTATION_READ_ONLY,
 		outputSchema: Type.Object({
 			sessions: Type.Array(sessionInfoSchema),
@@ -798,16 +836,32 @@ export function registerTerminalTools(
 		},
 	});
 
-	// --- terminal_tools: pi-native loader (replaces the MCP terminal_extra meta-tool) ---
+	registerToolLoader(pi, options.loaderExposure ?? "direct");
+}
+
+/**
+ * Exposure of the `terminal_tools` loader: declared to the model, or
+ * script-callable only.
+ */
+export type LoaderExposure = "direct" | "codemode";
+
+/**
+ * terminal_tools: pi-native loader (replaces the MCP terminal_extra
+ * meta-tool). Declares the tools of {@link LOADABLE_TOOLS} on demand, so a
+ * model without codemode still reaches the whole family through one small
+ * schema. Registering it again with another exposure replaces the earlier one.
+ */
+export function registerToolLoader(pi: ExtensionAPI, exposure: LoaderExposure): void {
 	pi.registerTool({
 		name: "terminal_tools",
 		label: "Terminal tools",
-		description: `Load additional terminal tools on demand. Available: ${EXTRA_TOOLS.join(", ")}.`,
-		promptSnippet: "Load extra terminal tools (paged runs, retry, diff, watch, history, …)",
+		description: `Load additional terminal tools on demand. Available: ${LOADABLE_TOOLS.join(", ")}.`,
+		promptSnippet: "Load additional terminal tools on demand",
 		promptGuidelines: [
-			"Use terminal_tools to activate extra terminal tools (terminal_retry, terminal_diff, terminal_watch, terminal_run_paged, terminal_get_history, terminal_resize, terminal_send_key, terminal_write_file) before calling them.",
+			"Activate the other terminal tools with terminal_tools (see its description) before calling them directly.",
 		],
 		namespace: TERMINAL_NAMESPACE,
+		exposure,
 		annotations: ANNOTATION_MUTATING,
 		outputSchema: Type.Union([
 			Type.Object({ tools: Type.Array(Type.Object({ name: Type.String(), description: Type.String() })) }),
@@ -822,7 +876,7 @@ export function registerTerminalTools(
 		}),
 		async execute(_id, params) {
 			if (params.list) {
-				const catalog = EXTRA_TOOLS.map((name) => {
+				const catalog = LOADABLE_TOOLS.map((name) => {
 					const tool = pi.getAllTools().find((t) => t.name === name);
 					return { name, description: tool?.description ?? "" };
 				});
@@ -830,9 +884,9 @@ export function registerTerminalTools(
 			}
 
 			const requested = params.names ?? [];
-			const invalid = requested.filter((n) => !(EXTRA_TOOLS as readonly string[]).includes(n));
+			const invalid = requested.filter((n) => !(LOADABLE_TOOLS as readonly string[]).includes(n));
 			if (invalid.length > 0) {
-				throw new Error(`Unknown or non-loadable tools: ${invalid.join(", ")}. Available: ${EXTRA_TOOLS.join(", ")}`);
+				throw new Error(`Unknown or non-loadable tools: ${invalid.join(", ")}. Available: ${LOADABLE_TOOLS.join(", ")}`);
 			}
 
 			const active = pi.getActiveTools();
@@ -850,17 +904,25 @@ export function registerTerminalTools(
 }
 
 /**
- * Initial active-set policy. Extra tools are registered with exposure
- * "deferred", so they are never auto-declared to the model:
- *  - default: leave them dormant (codemode scripts and tool_search still
- *    reach them) — a user's own pin (defaultTools: ["+terminal_watch"],
- *    --tools, resumed sessions) is preserved untouched;
- *  - allToolsActive: activate every extra tool upfront.
+ * Initial active-set policy. Tools with a non-declared exposure are never
+ * auto-declared, so by default they stay dormant (codemode scripts and
+ * tool_search still reach them). Two settings declare them upfront instead,
+ * because a `defaultTools` or `--tools` pin cannot: pi drops such names until
+ * the tool is registered, and this extension registers its tools in
+ * session_start.
+ *  - `declaredTools`: the listed terminal tools (unknown names are ignored).
+ *  - `allToolsActive`: every loadable tool.
  */
-export function applyInitialActiveTools(pi: ExtensionAPI, allActive: boolean): void {
-	if (!allActive) return;
+export function applyInitialActiveTools(
+	pi: ExtensionAPI,
+	config: Pick<SmartTerminalConfig, "allToolsActive" | "declaredTools">,
+): void {
+	const family = ALL_TOOL_NAMES as readonly string[];
+	const wanted = (config.allToolsActive ? [...LOADABLE_TOOLS] : config.declaredTools).filter((name) =>
+		family.includes(name),
+	);
 	const active = pi.getActiveTools();
-	const missing = EXTRA_TOOLS.filter((name) => !active.includes(name));
+	const missing = wanted.filter((name) => !active.includes(name));
 	if (missing.length > 0) {
 		pi.setActiveTools([...active, ...missing]);
 	}
