@@ -11,6 +11,7 @@
  *   "footer": "auto",
  *   "defaultShell": null,
  *   "allToolsActive": false,
+ *   "declaredTools": [],
  *   "sessionStateContext": true
  * }
  * ```
@@ -19,6 +20,11 @@
  * `PI_TERMINAL_SHELL` env var wins over it (see ./shell.js for the full
  * resolution order). Both are resolved once and memoized, so the pin cannot
  * drift mid-session.
+ *
+ * `allToolsActive` and `declaredTools` declare terminal tools to the model that
+ * are not declared by default (see ./tools.js). A `defaultTools` or `--tools`
+ * pin cannot do that: pi drops such names until the tool is registered, and
+ * this extension registers its tools in session_start.
  *
  * `footer` accepts "auto" (show only while busy or after exit), "minimal"
  * (always-on glyph + count), "full" (verbose line with id/name/cwd) and
@@ -43,6 +49,8 @@ export interface SmartTerminalConfig {
 	defaultShell: string | null;
 	/** Register all terminal tools active instead of behind the loader. */
 	allToolsActive: boolean;
+	/** Terminal tools to declare to the model from the start, next to terminal_run/exec/read. */
+	declaredTools: string[];
 	/** Inject live session state (ids/cwd/busy) into the model context each request. */
 	sessionStateContext: boolean;
 }
@@ -54,6 +62,7 @@ export const DEFAULT_CONFIG: SmartTerminalConfig = {
 	footer: "auto",
 	defaultShell: null,
 	allToolsActive: false,
+	declaredTools: [],
 	sessionStateContext: true,
 };
 
@@ -78,6 +87,9 @@ export function mergeConfig(parsed: unknown, base: SmartTerminalConfig = DEFAULT
 	}
 	if (typeof parsed.defaultShell === "string" && parsed.defaultShell.length > 0) merged.defaultShell = parsed.defaultShell;
 	if (typeof parsed.allToolsActive === "boolean") merged.allToolsActive = parsed.allToolsActive;
+	if (Array.isArray(parsed.declaredTools)) {
+		merged.declaredTools = parsed.declaredTools.filter((name): name is string => typeof name === "string" && name.length > 0);
+	}
 	if (typeof parsed.sessionStateContext === "boolean") merged.sessionStateContext = parsed.sessionStateContext;
 
 	return merged;
