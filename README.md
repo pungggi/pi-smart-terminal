@@ -140,7 +140,7 @@ the package if needed).
 | `footer` | `"auto"` | Footer status line: `"auto"` (only while a command runs or a session exited), `"minimal"` (always-on glyph + count, e.g. `⏵ 2`), `"full"` (verbose id/name/cwd line), `"off"`. `true`/`false` still work (= `full`/`off`). |
 | `defaultShell` | `null` | Force the shell for every session in this process; `null` = auto-detect (`pwsh > powershell > cmd` on Windows, `$SHELL > bash > sh` elsewhere). The `PI_TERMINAL_SHELL` env var wins over this key. |
 | `allToolsActive` | `false` | Declare all 16 terminal tools from the start, instead of leaving the undeclared ones to scripts and the loader. |
-| `declaredTools` | `[]` | Terminal tools to declare from the start, next to `terminal_run`, `terminal_exec` and `terminal_read`. Unknown names are reported as a warning. Use it where neither codemode nor `terminal_tools` can run (see [Tool catalog](#tool-catalog)). |
+| `declaredTools` | `[]` | Terminal tools to declare from the start, next to `terminal_run`, `terminal_exec` and `terminal_read`. Names that are not terminal tools are reported (as a notification, or on stderr without a UI). Use it where neither codemode nor `terminal_tools` can run (see [Tool catalog](#tool-catalog)). |
 | `sessionStateContext` | `true` | Inject live session state (ids, cwd, busy) into the model context each request — survives compaction. |
 
 ## How the bash override behaves
@@ -280,8 +280,9 @@ Every tool stays reachable, because there is a path for each setup:
   groups.
 - **`declaredTools` setting**: declares the listed tools from the start, next
   to the core three. Use it when a tool must be callable directly in every
-  turn. Names that are not terminal tools are reported as a warning. One
-  case: pi-schedule allows only a fixed set of tool names in
+  turn. Names that are not terminal tools are reported as a warning, also
+  when `allToolsActive` is set. One case: pi-schedule allows only a fixed set
+  of tool names in
   scheduled `read_only` turns (`terminal_read`, `terminal_list`,
   `terminal_wait`) and blocks both `codemode` and `terminal_tools`. To keep
   `terminal_wait` and `terminal_list` available there, set

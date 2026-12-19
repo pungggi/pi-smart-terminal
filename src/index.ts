@@ -101,11 +101,12 @@ export default function smartTerminalExtension(pi: ExtensionAPI, config: SmartTe
 		loaderExposure = loaderExposureFor(pi.getActiveTools());
 		modules.tools.registerTerminalTools(pi, config, { loaderExposure });
 		const unknown = modules.tools.applyInitialActiveTools(pi, config);
-		if (unknown.length > 0 && ctx.hasUI) {
-			ctx.ui.notify(
-				`smart-terminal: declaredTools ignores names that are not terminal tools: ${unknown.join(", ")}`,
-				"warning",
-			);
+		if (unknown.length > 0) {
+			const message = `smart-terminal: declaredTools ignores names that are not terminal tools: ${unknown.join(", ")}`;
+			// Without a UI (print, rpc) there is no notification area. stderr is where
+			// pi's own extension diagnostics go in that case.
+			if (ctx.hasUI) ctx.ui.notify(message, "warning");
+			else console.warn(message);
 		}
 
 		// Bash override: pi's native bash tool with a persistent PTY backend.
@@ -151,11 +152,16 @@ export default function smartTerminalExtension(pi: ExtensionAPI, config: SmartTe
 		}
 	});
 
-	// Switching codemode off mid-session must not strand the model: the loader is
-	// then its only way to the tools that are not declared, so it becomes
-	// declared again. (Switching codemode on leaves a declared loader in place,
-	// which costs tokens but breaks nothing. It is script-only again in the next
-	// session that starts with codemode active.)
+	// Declared only while codemode is off. Switching codemode off mid-session must
+	// not strand the model: the loader is then its only way to the tools that are
+	// not declared, so it becomes declared again before the next run.
+	//
+	// The reverse is deliberately not handled. A loader that is already declared
+	// stays declared when codemode is switched on: pi keeps an active tool active
+	// across a re-registration, and this extension cannot tell its own declaration
+	// apart from one the user chose. That costs tokens and breaks nothing. The
+	// loader is script-only again in the next session that starts with codemode
+	// active, which is where `loaderExposure` is set.
 	pi.on("before_agent_start", async () => {
 		if (!modules || loaderExposure !== "codemode") return;
 		const next = loaderExposureFor(pi.getActiveTools());

@@ -913,21 +913,22 @@ export function registerToolLoader(pi: ExtensionAPI, exposure: LoaderExposure): 
  *  - `declaredTools`: the listed terminal tools.
  *  - `allToolsActive`: every loadable tool.
  *
- * Returns the `declaredTools` entries that are not terminal tools, so a typo
- * such as `terminal_waitt` is reported instead of silently ignored: the tool
- * would simply stay undeclared, which is what the setting exists to prevent.
+ * Returns the `declaredTools` entries that are not terminal tools, also when
+ * `allToolsActive` declares every tool: the user did set these names. A typo
+ * such as `terminal_waitt` is thus reported instead of silently ignored, which
+ * matters because the tool would simply stay undeclared otherwise.
  */
 export function applyInitialActiveTools(
 	pi: ExtensionAPI,
 	config: Pick<SmartTerminalConfig, "allToolsActive" | "declaredTools">,
 ): string[] {
 	const family = ALL_TOOL_NAMES as readonly string[];
-	const requested = config.allToolsActive ? [...LOADABLE_TOOLS] : config.declaredTools;
 	const isFamily = (name: string) => family.includes(name);
 	const active = pi.getActiveTools();
-	const missing = requested.filter(isFamily).filter((name) => !active.includes(name));
+	const wanted = (config.allToolsActive ? [...LOADABLE_TOOLS] : config.declaredTools).filter(isFamily);
+	const missing = wanted.filter((name) => !active.includes(name));
 	if (missing.length > 0) {
 		pi.setActiveTools([...active, ...missing]);
 	}
-	return config.allToolsActive ? [] : requested.filter((name) => !isFamily(name));
+	return config.declaredTools.filter((name) => !isFamily(name));
 }

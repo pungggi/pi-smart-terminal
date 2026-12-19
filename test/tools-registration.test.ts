@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
 	ALL_TOOL_NAMES,
@@ -98,11 +98,15 @@ function sortedActive(pi: ReturnType<typeof fakePi>): string[] {
 }
 
 /** Drive the extension through session_start with an explicit config. */
-async function startSession(pi: ReturnType<typeof fakePi>, config: SmartTerminalConfig = DEFAULT_CONFIG) {
+async function startSession(
+	pi: ReturnType<typeof fakePi>,
+	config: SmartTerminalConfig = DEFAULT_CONFIG,
+	withUI = true,
+) {
 	smartTerminalExtension(pi as never, { ...config });
 	const ctx = {
 		cwd: process.cwd(),
-		hasUI: true,
+		hasUI: withUI,
 		ui: {
 			setStatus: () => {},
 			notify: (message: string, level: string) => pi.__notifications.push({ message, level }),
@@ -292,7 +296,9 @@ describe("applyInitialActiveTools", () => {
 	it("declares every loadable tool when allToolsActive is set", () => {
 		const pi = fakePi([]);
 		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
-		expect(applyInitialActiveTools(pi as never, { allToolsActive: true, declaredTools: [] })).toEqual([]);
+		expect(applyInitialActiveTools(pi as never, { allToolsActive: true, declaredTools: ["terminal_waitt"] })).toEqual(
+			["terminal_waitt"],
+		);
 		// The script-only loader stays undeclared: nothing is left to load.
 		expect(sortedActive(pi)).toEqual([...DIRECT_TOOLS, ...LOADABLE_TOOLS].sort());
 	});
@@ -360,6 +366,19 @@ describe("loader exposure follows codemode", () => {
 			expect(pi.__notifications[0]?.message).toContain("terminal_waitt");
 			expect(pi.__notifications[0]?.message).not.toContain("terminal_wait,");
 		} finally {
+			await shutdown(pi);
+		}
+	});
+
+	it("writes the same warning to stderr when there is no UI", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const pi = fakePi(["bash", "codemode"]);
+		try {
+			await startSession(pi, { ...DEFAULT_CONFIG, declaredTools: ["terminal_waitt"] }, false);
+			expect(pi.__notifications).toEqual([]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("terminal_waitt"));
+		} finally {
+			warn.mockRestore();
 			await shutdown(pi);
 		}
 	});
