@@ -281,13 +281,12 @@ Every tool stays reachable, because there is a path for each setup:
 - **`declaredTools` setting**: declares the listed tools from the start, next
   to the core three. Use it when a tool must be callable directly in every
   turn. Names that are not terminal tools are reported as a warning, also
-  when `allToolsActive` is set. One case: pi-schedule allows only a fixed set
-  of tool names in
-  scheduled `read_only` turns (`terminal_read`, `terminal_list`,
-  `terminal_wait`) and blocks both `codemode` and `terminal_tools`. To keep
-  `terminal_wait` and `terminal_list` available there, set
-  `"declaredTools": ["terminal_wait", "terminal_list"]`. Their schemas then
-  cost prompt tokens again.
+  when `allToolsActive` is set. One case: pi-schedule allows only a fixed
+  set of tool names in scheduled `read_only` turns (`terminal_read`,
+  `terminal_list`, `terminal_wait`) and blocks both `codemode` and
+  `terminal_tools`. To keep `terminal_wait` and `terminal_list` available
+  there, set `"declaredTools": ["terminal_wait", "terminal_list"]`. Their
+  schemas then cost prompt tokens again.
 - **`allToolsActive` setting**: declares all 16 tools.
 
 Good to know:
