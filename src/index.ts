@@ -94,13 +94,19 @@ export default function smartTerminalExtension(pi: ExtensionAPI, config: SmartTe
 		return loadPromise;
 	}
 
-	async function registerSessionScoped(cwd: string): Promise<void> {
+	async function registerSessionScoped(cwd: string, ctx: ExtensionContext): Promise<void> {
 		if (!modules) return;
 
 		// terminal tools + loader (idempotent re-registration per session)
 		loaderExposure = loaderExposureFor(pi.getActiveTools());
 		modules.tools.registerTerminalTools(pi, config, { loaderExposure });
-		modules.tools.applyInitialActiveTools(pi, config);
+		const unknown = modules.tools.applyInitialActiveTools(pi, config);
+		if (unknown.length > 0 && ctx.hasUI) {
+			ctx.ui.notify(
+				`smart-terminal: declaredTools ignores names that are not terminal tools: ${unknown.join(", ")}`,
+				"warning",
+			);
+		}
 
 		// Bash override: pi's native bash tool with a persistent PTY backend.
 		// Registered per session so the tool's declared cwd matches reality.
@@ -137,7 +143,7 @@ export default function smartTerminalExtension(pi: ExtensionAPI, config: SmartTe
 			return;
 		}
 
-		await registerSessionScoped(ctx.cwd);
+		await registerSessionScoped(ctx.cwd, ctx);
 
 		if (config.footer !== "off") {
 			refreshFooter(ctx.ui);
@@ -282,10 +288,10 @@ export function bashPromptGuidelines(
 	shellNote: string | null | undefined,
 	config: Pick<SmartTerminalConfig, "sessionStateContext">,
 ): string[] {
-	// terminal_list is not declared, so name where the session ids really are.
+	// terminal_list is not declared, so name the two ways to reach it.
 	const sessionsHint = config.sessionStateContext
 		? "The terminal_sessions section lists the live sessions and their ids."
-		: "List sessions with terminal_list (load it with terminal_tools unless codemode is active).";
+		: "List sessions with terminal_list: from a codemode script, or after declaring it with terminal_tools.";
 	return [
 		...(bashTool.promptGuidelines ?? []),
 		...(shellNote ? [shellNote] : []),

@@ -63,6 +63,7 @@ function fakePi(seeded: readonly string[] = ["bash", "read", "edit", "write"]) {
 		__tools: tools,
 		__registrations: registrations,
 		__handlers: handlers,
+		__notifications: [] as Array<{ message: string; level: string }>,
 	};
 	return pi;
 }
@@ -99,7 +100,14 @@ function sortedActive(pi: ReturnType<typeof fakePi>): string[] {
 /** Drive the extension through session_start with an explicit config. */
 async function startSession(pi: ReturnType<typeof fakePi>, config: SmartTerminalConfig = DEFAULT_CONFIG) {
 	smartTerminalExtension(pi as never, { ...config });
-	const ctx = { cwd: process.cwd(), hasUI: false, ui: { setStatus: () => {}, notify: () => {} } };
+	const ctx = {
+		cwd: process.cwd(),
+		hasUI: true,
+		ui: {
+			setStatus: () => {},
+			notify: (message: string, level: string) => pi.__notifications.push({ message, level }),
+		},
+	};
 	for (const handler of pi.__handlers.get("session_start") ?? []) {
 		await handler({ cwd: process.cwd(), reason: "startup" } as never, ctx as never);
 	}
@@ -263,26 +271,28 @@ describe("applyInitialActiveTools", () => {
 		const pi = fakePi([]);
 		registerTerminalTools(pi as never);
 		pi.setActiveTools(["terminal_exec", "terminal_watch"]); // e.g. a restored session
-		applyInitialActiveTools(pi as never, dormant);
+		expect(applyInitialActiveTools(pi as never, dormant)).toEqual([]);
 		expect(sortedActive(pi)).toEqual(["terminal_exec", "terminal_watch"]);
 	});
 
-	it("declares the tools listed in declaredTools, and only those", () => {
+	it("declares the tools listed in declaredTools, and reports the other names", () => {
 		const pi = fakePi(["codemode"]);
 		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
-		applyInitialActiveTools(pi as never, {
+		const ignored = applyInitialActiveTools(pi as never, {
 			allToolsActive: false,
-			declaredTools: ["terminal_wait", "not_a_tool", "terminal_list", "terminal_exec"],
+			declaredTools: ["terminal_wait", "terminal_waitt", "terminal_list", "terminal_exec"],
 		});
 		expect(sortedActive(pi)).toEqual(
 			["codemode", ...DIRECT_TOOLS, "terminal_wait", "terminal_list"].sort(),
 		);
+		// A typo would otherwise leave the tool undeclared without a trace.
+		expect(ignored).toEqual(["terminal_waitt"]);
 	});
 
 	it("declares every loadable tool when allToolsActive is set", () => {
 		const pi = fakePi([]);
 		registerTerminalTools(pi as never, DEFAULT_CONFIG, { loaderExposure: "codemode" });
-		applyInitialActiveTools(pi as never, { allToolsActive: true, declaredTools: [] });
+		expect(applyInitialActiveTools(pi as never, { allToolsActive: true, declaredTools: [] })).toEqual([]);
 		// The script-only loader stays undeclared: nothing is left to load.
 		expect(sortedActive(pi)).toEqual([...DIRECT_TOOLS, ...LOADABLE_TOOLS].sort());
 	});
@@ -335,6 +345,20 @@ describe("loader exposure follows codemode", () => {
 		await startSession(pi, { ...DEFAULT_CONFIG, declaredTools: ["terminal_wait", "terminal_list"] });
 		try {
 			expect(sortedActive(pi)).toEqual(["bash", "codemode", ...DIRECT_TOOLS, "terminal_wait", "terminal_list"].sort());
+			expect(pi.__notifications).toEqual([]);
+		} finally {
+			await shutdown(pi);
+		}
+	});
+
+	it("reports declaredTools entries that are not terminal tools", async () => {
+		const pi = fakePi(["bash", "codemode"]);
+		await startSession(pi, { ...DEFAULT_CONFIG, declaredTools: ["terminal_wait", "terminal_waitt"] });
+		try {
+			expect(pi.__notifications).toHaveLength(1);
+			expect(pi.__notifications[0]).toMatchObject({ level: "warning" });
+			expect(pi.__notifications[0]?.message).toContain("terminal_waitt");
+			expect(pi.__notifications[0]?.message).not.toContain("terminal_wait,");
 		} finally {
 			await shutdown(pi);
 		}
@@ -376,9 +400,11 @@ describe("bash prompt guidelines", () => {
 		expect(guidelines.join("\n")).not.toContain("terminal_list");
 	});
 
-	it("names the loader when the session state is not in the context", () => {
+	it("names both ways to terminal_list when the session state is not in the context", () => {
 		const guidelines = bashPromptGuidelines(base, null, { sessionStateContext: false });
 		const session = guidelines.find((g) => g.includes("persistent PTY session"));
+		// With codemode active the loader is undeclared, so the script path must be named too.
+		expect(session).toContain("codemode script");
 		expect(session).toContain("terminal_list");
 		expect(session).toContain("terminal_tools");
 		expect(session).not.toContain("terminal_sessions");

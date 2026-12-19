@@ -910,20 +910,24 @@ export function registerToolLoader(pi: ExtensionAPI, exposure: LoaderExposure): 
  * because a `defaultTools` or `--tools` pin cannot: pi drops such names until
  * the tool is registered, and this extension registers its tools in
  * session_start.
- *  - `declaredTools`: the listed terminal tools (unknown names are ignored).
+ *  - `declaredTools`: the listed terminal tools.
  *  - `allToolsActive`: every loadable tool.
+ *
+ * Returns the `declaredTools` entries that are not terminal tools, so a typo
+ * such as `terminal_waitt` is reported instead of silently ignored: the tool
+ * would simply stay undeclared, which is what the setting exists to prevent.
  */
 export function applyInitialActiveTools(
 	pi: ExtensionAPI,
 	config: Pick<SmartTerminalConfig, "allToolsActive" | "declaredTools">,
-): void {
+): string[] {
 	const family = ALL_TOOL_NAMES as readonly string[];
-	const wanted = (config.allToolsActive ? [...LOADABLE_TOOLS] : config.declaredTools).filter((name) =>
-		family.includes(name),
-	);
+	const requested = config.allToolsActive ? [...LOADABLE_TOOLS] : config.declaredTools;
+	const isFamily = (name: string) => family.includes(name);
 	const active = pi.getActiveTools();
-	const missing = wanted.filter((name) => !active.includes(name));
+	const missing = requested.filter(isFamily).filter((name) => !active.includes(name));
 	if (missing.length > 0) {
 		pi.setActiveTools([...active, ...missing]);
 	}
+	return config.allToolsActive ? [] : requested.filter((name) => !isFamily(name));
 }
