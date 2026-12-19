@@ -300,7 +300,7 @@ describe("applyInitialActiveTools", () => {
 
 describe("prompt cost (pi estimates a declared tool as JSON.stringify({ name, description, parameters }).length / 3.5)", () => {
 	it("stays within the declared-schema budgets", () => {
-		// The old layout declared 9 tools: 1,309 tokens.
+		// The old layout declared 9 tools: 1,310 tokens (sum of the per-tool estimates).
 		const withCodemode = declaredTokens(fakePi(["codemode"]), "codemode");
 		const withoutCodemode = declaredTokens(fakePi(), "direct");
 		// Measured at introduction: terminal_run 232 + terminal_exec 258 + terminal_read 143.
