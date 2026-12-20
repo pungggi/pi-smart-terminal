@@ -6,6 +6,8 @@ This file ships in the npm tarball on purpose: pi ≥ 1.5.0 reads it after an up
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Added
 
 - **`declaredTools` config key**: lists terminal tools to declare from the start, next to `terminal_run`, `terminal_exec` and `terminal_read`. Why: a `defaultTools` or `--tools` pin does not reach tools that this extension registers in `session_start` (pi drops the name until the tool exists), and some turns can use neither `codemode` nor `terminal_tools`, such as the scheduled `read_only` turns of pi-schedule. With `"declaredTools": ["terminal_wait", "terminal_list"]` those turns keep both tools. A name that is not a terminal tool is reported as a warning.
