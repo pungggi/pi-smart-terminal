@@ -1,0 +1,36 @@
+name: CI
+
+# PR/push gate: runs the same typecheck + test checks as release.yml on both
+# Linux and Windows before changes land on main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+      # npm >= 11 on every OS (same rule as release.yml): honors package.json
+      # allowScripts for node-pty and avoids npm 10's phantom node-gyp rebuild
+      # on windows-latest where prebuilds exist.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
