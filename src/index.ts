@@ -304,7 +304,7 @@ export function bashPromptGuidelines(
 		"The bash tool runs in a persistent PTY session: working directory, environment variables and background processes persist across calls. " +
 			sessionsHint +
 			" Use terminal_read to fetch output of commands still running.",
-		"The timeout parameter is in SECONDS. Pass a small value (e.g. 30–120) unless a command genuinely needs longer; multi-line quoted scripts are unreliable in the PTY — rewrite files with the edit/write tools instead of node -e one-liners.",
+		"The timeout parameter is in SECONDS. Pass a small value (e.g. 30–120) unless a command genuinely needs longer; multi-line quoted scripts are unreliable in the PTY — rewrite files with the edit/write tools instead of node -e one-liners. In codemode, call tools.bash or tools.terminal_exec for shell chains instead of wrapping them in terminal_run powershell.exe/bash -c.",
 	];
 }
 

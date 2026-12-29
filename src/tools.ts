@@ -129,10 +129,11 @@ export const TERMINAL_NAMESPACE: ToolNamespace = {
 	// 400 characters in every api() answer, longer ones only on request.
 	instructions: [
 		"Persistent PTY sessions: cwd, env and background processes survive across calls.",
-		"Pass the sessionId from terminal_start, or from the terminal_sessions context section.",
-		"Read incrementally with terminal_read `since`; re-dumping whole logs wastes context.",
-		"terminal_wait matches only NEW output by default.",
-		"terminal_stop kills the session's whole process group.",
+		"Use sessionId from terminal_start or terminal_sessions.",
+		"Prefer bash/terminal_exec for shell chains; terminal_run is for direct binaries (not powershell -Command).",
+		"Read incrementally with terminal_read `since`.",
+		"terminal_wait matches NEW output only.",
+		"terminal_stop kills the process group.",
 	].join(" "),
 };
 
@@ -178,6 +179,7 @@ const execResultSchema = Type.Object({
 });
 
 const runCommandResultSchema = Type.Object({
+	ok: Type.Optional(Type.Boolean()),
 	cmd: Type.String(),
 	args: Type.Array(Type.String()),
 	exitCode: Type.Union([Type.Number(), Type.Null()]),
@@ -305,8 +307,11 @@ export function registerTerminalTools(
 	pi.registerTool({
 		name: "terminal_run",
 		label: "Terminal run",
-		description: "Run a binary directly (no PTY, no session). shell=true for built-ins/pipes/redirects.",
+		description: "Run a binary directly (no PTY/session). shell=true for pipes/built-ins; uses cwd.",
 		promptSnippet: "Run one-shot binaries directly with structured output",
+		promptGuidelines: [
+			"Use terminal_run for direct binaries (e.g. cmd: \"git\", args: [\"status\"]), not to wrap shell chains in powershell.exe -Command or bash -c: use bash (or terminal_exec when you need maxOutputBytes) for shell syntax and persistent UTF-8 sessions. Pass cwd instead of Set-Location/cd.",
+		],
 		namespace: TERMINAL_NAMESPACE,
 		annotations: ANNOTATION_EXEC,
 		outputSchema: runCommandResultSchema,
@@ -334,15 +339,17 @@ export function registerTerminalTools(
 				parse: params.parse ?? true,
 				parseOnly: params.parseOnly ?? false,
 				summary: params.summary ?? false,
-				successExitCode: params.successExitCode ?? 0,
+				successExitCode: params.successExitCode === undefined ? 0 : params.successExitCode,
 				successFile: params.successFile,
 				successFilePattern: params.successFilePattern,
 				shell: params.shell ?? false,
 			});
 			// Non-zero exit / timeout / failed success-criteria: an error result
 			// for the model (like pi's built-in bash), while scripts still get
-			// the full structuredContent.
-			const failed = result.success ? !result.success.ok : false;
+			// the full structuredContent. smart-terminal-mcp reports overall
+			// outcome in `ok`; fall back to legacy `success.ok` if absent.
+			const failed =
+				typeof result.ok === "boolean" ? !result.ok : result.success ? !result.success.ok : false;
 			return structured(result, failed);
 		},
 	});

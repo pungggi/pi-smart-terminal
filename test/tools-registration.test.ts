@@ -11,6 +11,7 @@ import {
 	registerToolLoader,
 	registerTerminalTools,
 } from "../src/tools.js";
+import * as core from "../src/core.js";
 import { DEFAULT_CONFIG, type SmartTerminalConfig } from "../src/config.js";
 import { runtime } from "../src/runtime.js";
 import smartTerminalExtension, { bashPromptGuidelines } from "../src/index.js";
@@ -18,6 +19,7 @@ import smartTerminalExtension, { bashPromptGuidelines } from "../src/index.js";
 interface RegisteredTool {
 	name: string;
 	description: string;
+	promptGuidelines?: string[];
 	exposure?: string;
 	namespace?: { name: string; aliases?: readonly string[] };
 	annotations?: Record<string, boolean | undefined>;
@@ -162,6 +164,17 @@ describe("registerTerminalTools (exposure model)", () => {
 		// api() answer that mentions the namespace; longer ones cost a second call.
 		expect(TERMINAL_NAMESPACE.instructions?.replace(/\s+/g, " ").length).toBeLessThanOrEqual(400);
 		expect(TERMINAL_NAMESPACE.description).toMatch(/start.*wait.*stop/);
+		expect(TERMINAL_NAMESPACE.instructions).toContain("bash/terminal_exec");
+		expect(TERMINAL_NAMESPACE.instructions).toContain("terminal_run");
+	});
+
+	it("guides models to use bash/terminal_exec for shell chains instead of terminal_run wrappers", () => {
+		const guidelines = byName.get("terminal_run")?.promptGuidelines?.join(" ") ?? "";
+		expect(guidelines).toContain("direct binaries");
+		expect(guidelines).toContain("powershell.exe -Command");
+		expect(guidelines).toContain("bash -c");
+		expect(guidelines).toContain("terminal_exec");
+		expect(guidelines).toContain("cwd");
 	});
 
 	it("declares an outputSchema on every tool", () => {
@@ -406,6 +419,72 @@ describe("loader exposure follows codemode", () => {
 	});
 });
 
+describe("terminal_run error semantics and successExitCode", () => {
+	const baseResult = {
+		cmd: "git",
+		args: ["status"],
+		exitCode: 1,
+		timedOut: false,
+		killed: false,
+		durationMs: 12,
+		stdout: { raw: "", parsed: null },
+		stderr: { raw: "fatal", parsed: null },
+	};
+
+	it("sets isError from ok: boolean while preserving structuredContent", async () => {
+		const spy = vi.spyOn(core, "runCommand").mockResolvedValueOnce({ ...baseResult, ok: false });
+		try {
+			const pi = fakePi([]);
+			registerTerminalTools(pi as never);
+			const result = (await pi.__tools.get("terminal_run")!.execute("t1", {
+				cmd: "git",
+				args: ["status"],
+			})) as { isError?: boolean; structuredContent: { ok?: boolean; exitCode: number | null } };
+			expect(result.isError).toBe(true);
+			expect(result.structuredContent).toMatchObject({ ok: false, exitCode: 1 });
+			expect(spy).toHaveBeenCalledWith(expect.objectContaining({ successExitCode: 0 }));
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("keeps isError unset when ok is true and preserves successExitCode: null", async () => {
+		const spy = vi.spyOn(core, "runCommand").mockResolvedValueOnce({ ...baseResult, ok: true });
+		try {
+			const pi = fakePi([]);
+			registerTerminalTools(pi as never);
+			const result = (await pi.__tools.get("terminal_run")!.execute("t2", {
+				cmd: "git",
+				args: ["diff", "--exit-code"],
+				successExitCode: null,
+			})) as { isError?: boolean; structuredContent: { ok?: boolean } };
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent.ok).toBe(true);
+			expect(spy).toHaveBeenCalledWith(expect.objectContaining({ successExitCode: null }));
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("falls back to legacy success.ok when ok is absent", async () => {
+		const spy = vi.spyOn(core, "runCommand").mockResolvedValueOnce({
+			...baseResult,
+			success: { ok: false, reason: "exit code 1" },
+		});
+		try {
+			const pi = fakePi([]);
+			registerTerminalTools(pi as never);
+			const result = (await pi.__tools.get("terminal_run")!.execute("t3", {
+				cmd: "git",
+				args: ["status"],
+			})) as { isError?: boolean };
+			expect(result.isError).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+});
+
 describe("bash prompt guidelines", () => {
 	const base = { promptGuidelines: ["pi guideline"] };
 
@@ -417,6 +496,7 @@ describe("bash prompt guidelines", () => {
 		expect(session).toContain("terminal_sessions");
 		expect(session).toContain("terminal_read");
 		expect(guidelines.join("\n")).not.toContain("terminal_list");
+		expect(guidelines.join("\n")).toContain("tools.bash or tools.terminal_exec");
 	});
 
 	it("names both ways to terminal_list when the session state is not in the context", () => {

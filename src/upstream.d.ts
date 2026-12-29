@@ -181,6 +181,8 @@ declare module "smart-terminal-mcp/src/session-manager.js" {
 
 declare module "smart-terminal-mcp/src/command-runner.js" {
 	export interface RunCommandResult {
+		/** Present on smart-terminal-mcp >= 1.2.x; true when checks passed without timeout/output cap. */
+		ok?: boolean;
 		cmd: string;
 		args: string[];
 		exitCode: number | null;
