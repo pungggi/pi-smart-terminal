@@ -209,6 +209,25 @@ describe("terminal_run / terminal_run_paged rendering", () => {
 		expect(text).toContain("more →");
 		expect(text).toContain("12 commits");
 	});
+
+	it("reflects ok, maxOutputExceeded, and check failures in the badge", () => {
+		const base = { cmd: "git", args: ["diff"], timedOut: false, durationMs: 40, stdout: { raw: "" }, stderr: { raw: "" } };
+
+		const failedCheck = resultOf("terminal_run", payloadResult({ ...base, ok: false, exitCode: 0 }, true));
+		expect(failedCheck).toContain("✗ exit 0 (check failed)");
+
+		const outputCap = resultOf("terminal_run", payloadResult({ ...base, ok: false, maxOutputExceeded: true, exitCode: null }, true));
+		expect(outputCap).toContain("✗ output limit");
+
+		const ignoredExit = resultOf("terminal_run", payloadResult({ ...base, ok: true, exitCode: 1 }));
+		expect(ignoredExit).toContain("✓ exit 1");
+
+		const failedNoExit = resultOf("terminal_run", payloadResult({ ...base, ok: false, exitCode: null }, true));
+		expect(failedNoExit).toContain("✗ failed");
+
+		const legacyError = resultOf("terminal_run", payloadResult({ ...base, exitCode: 0 }, true));
+		expect(legacyError).toContain("✗ exit 0 (check failed)");
+	});
 });
 
 describe("observer tool rendering", () => {
