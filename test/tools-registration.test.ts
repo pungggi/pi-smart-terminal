@@ -487,6 +487,64 @@ describe("terminal_run error semantics and successExitCode", () => {
 	});
 });
 
+describe("terminal_run_paged and terminal_retry contracts", () => {
+	it("sets isError on terminal_run_paged when ok is false while keeping pageInfo", async () => {
+		const spy = vi.spyOn(core, "runCommand").mockResolvedValueOnce({
+			ok: false,
+			cmd: "git",
+			args: ["status"],
+			exitCode: 128,
+			timedOut: false,
+			killed: false,
+			durationMs: 9,
+			stdout: { raw: "line 1\nline 2", parsed: null },
+			stderr: { raw: "not a git repo", parsed: null },
+		});
+		try {
+			const pi = fakePi([]);
+			registerTerminalTools(pi as never);
+			const result = (await pi.__tools.get("terminal_run_paged")!.execute("p1", {
+				cmd: "git",
+				args: ["status"],
+				pageSize: 1,
+			})) as { isError?: boolean; structuredContent: { ok?: boolean; pageInfo: { totalLines: number; hasNext: boolean } } };
+			expect(result.isError).toBe(true);
+			expect(result.structuredContent.ok).toBe(false);
+			expect(result.structuredContent.pageInfo).toMatchObject({ totalLines: 2, hasNext: true });
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("preserves successExitCode: null in terminal_retry and defaults omitted to 0", async () => {
+		const previousManager = runtime.manager;
+		const fakeSession = { id: "s_1" };
+		runtime.manager = { get: () => fakeSession, destroyAll: () => {} } as never;
+		const spy = vi.spyOn(core, "execWithRetry").mockResolvedValue({
+			output: "",
+			exitCode: 1,
+			cwd: "/repo",
+			timedOut: false,
+			attempts: 1,
+			retryLog: [],
+		});
+		try {
+			const pi = fakePi([]);
+			registerTerminalTools(pi as never);
+			const retry = pi.__tools.get("terminal_retry")!;
+
+			await retry.execute("r1", { sessionId: "s_1", command: "test", successExitCode: null });
+			expect(spy).toHaveBeenLastCalledWith(fakeSession, expect.objectContaining({ successExitCode: null }));
+
+			await retry.execute("r2", { sessionId: "s_1", command: "test" });
+			expect(spy).toHaveBeenLastCalledWith(fakeSession, expect.objectContaining({ successExitCode: 0 }));
+		} finally {
+			spy.mockRestore();
+			runtime.manager = previousManager;
+		}
+	});
+});
+
 describe("bash prompt guidelines", () => {
 	const base = { promptGuidelines: ["pi guideline"] };
 

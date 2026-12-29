@@ -164,6 +164,13 @@ function structured(payload: unknown, isError = false): AgentToolResult {
 	return result;
 }
 
+/**
+ * smart-terminal-mcp reports overall outcome in `ok`; fall back to legacy `success.ok` if absent.
+ */
+function runCommandFailed(result: { ok?: boolean; success?: { ok: boolean } }): boolean {
+	return typeof result.ok === "boolean" ? !result.ok : result.success ? !result.success.ok : false;
+}
+
 const num = (opts: { min: number; max?: number; description?: string }) =>
 	Type.Optional(Type.Number({ ...opts }));
 
@@ -346,11 +353,8 @@ export function registerTerminalTools(
 			});
 			// Non-zero exit / timeout / failed success-criteria: an error result
 			// for the model (like pi's built-in bash), while scripts still get
-			// the full structuredContent. smart-terminal-mcp reports overall
-			// outcome in `ok`; fall back to legacy `success.ok` if absent.
-			const failed =
-				typeof result.ok === "boolean" ? !result.ok : result.success ? !result.success.ok : false;
-			return structured(result, failed);
+			// the full structuredContent.
+			return structured(result, runCommandFailed(result));
 		},
 	});
 
@@ -585,16 +589,19 @@ export function registerTerminalTools(
 				page: params.page ?? 0,
 				pageSize: params.pageSize ?? DEFAULT_PAGE_SIZE,
 			});
-			return structured({
-				...result,
-				stdout: { raw: pagination.pageText, parsed: null },
-				pageInfo: {
-					page: pagination.page,
-					pageSize: pagination.pageSize,
-					totalLines: pagination.totalLines,
-					hasNext: pagination.hasNext,
+			return structured(
+				{
+					...result,
+					stdout: { raw: pagination.pageText, parsed: null },
+					pageInfo: {
+						page: pagination.page,
+						pageSize: pagination.pageSize,
+						totalLines: pagination.totalLines,
+						hasNext: pagination.hasNext,
+					},
 				},
-			});
+				runCommandFailed(result),
+			);
 		},
 	});
 
@@ -632,7 +639,7 @@ export function registerTerminalTools(
 				delayMs: params.delayMs ?? 1000,
 				timeout: params.timeout ?? 30000,
 				maxLines: params.maxLines ?? DEFAULT_EXEC_MAX_LINES,
-				successExitCode: params.successExitCode ?? 0,
+				successExitCode: params.successExitCode === undefined ? 0 : params.successExitCode,
 				successPattern: params.successPattern ?? null,
 			});
 			return structured(result);
