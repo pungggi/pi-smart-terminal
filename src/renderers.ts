@@ -214,9 +214,16 @@ interface ResultSection {
 	footer?: string;
 }
 
-function renderResultWith(build: (result: AgentToolResult, options: ToolRenderResultOptions, theme: Theme) => ResultSection): NonNullable<ToolRenderers["renderResult"]> {
+function renderResultWith(
+	build: (
+		result: AgentToolResult,
+		options: ToolRenderResultOptions,
+		theme: Theme,
+		context: ToolRenderContext,
+	) => ResultSection,
+): NonNullable<ToolRenderers["renderResult"]> {
 	return (result, options, theme, context) => {
-		const section = build(result, options, theme);
+		const section = build(result, options, theme, context);
 		const container = reuseContainer(context);
 		container.clear();
 		const text = [section.badge, section.body, section.footer].filter(Boolean).join("\n");
@@ -273,18 +280,25 @@ function runCommandRenderers(label: string, withPaging: boolean): ToolRenderers 
 				.join(" ");
 			return callLine(theme, label, cmd || null);
 		}),
-		renderResult: renderResultWith((result, options, theme) => {
+		renderResult: renderResultWith((result, options, theme, context) => {
 			const payload = payloadOf(result);
 			if (!payload) return { badge: contextErrorBadge(theme, result) };
 
 			const exitCode = num(payload.exitCode);
 			const durationMs = num(payload.durationMs);
 			const timedOut = payload.timedOut === true;
+			const maxOutputExceeded = payload.maxOutputExceeded === true;
+			const ok = typeof payload.ok === "boolean" ? payload.ok : undefined;
+			const isError = result.isError === true || context.isError;
+			const failed = ok !== undefined ? !ok : isError || (exitCode !== undefined && exitCode !== 0);
 
 			const badgeParts: string[] = [];
 			if (timedOut) badgeParts.push(badgeLine(theme, "warn", "timed out"));
-			else if (exitCode === 0) badgeParts.push(badgeLine(theme, "ok", "exit 0"));
-			else if (exitCode !== undefined) badgeParts.push(badgeLine(theme, "fail", `exit ${exitCode}`));
+			else if (maxOutputExceeded) badgeParts.push(badgeLine(theme, "fail", "output limit"));
+			else if (exitCode !== undefined) {
+				const label = exitCode === 0 && failed ? "exit 0 (check failed)" : `exit ${exitCode}`;
+				badgeParts.push(badgeLine(theme, failed ? "fail" : "ok", label));
+			} else if (failed) badgeParts.push(badgeLine(theme, "fail", "failed"));
 			if (durationMs !== undefined) badgeParts.push(theme.fg("muted", fmtDuration(durationMs)));
 
 			const stdout = payload.stdout as { raw?: unknown } | undefined;

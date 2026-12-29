@@ -130,7 +130,7 @@ export const TERMINAL_NAMESPACE: ToolNamespace = {
 	instructions: [
 		"Persistent PTY sessions: cwd, env and background processes survive across calls.",
 		"Use sessionId from terminal_start or terminal_sessions.",
-		"Prefer bash/terminal_exec for shell chains; terminal_run is for direct binaries (not powershell -Command).",
+		"Prefer bash/terminal_exec for shell chains; terminal_run is for direct binaries (not powershell -Command / bash -c).",
 		"Read incrementally with terminal_read `since`.",
 		"terminal_wait matches NEW output only.",
 		"terminal_stop kills the process group.",
@@ -310,7 +310,7 @@ export function registerTerminalTools(
 		description: "Run a binary directly (no PTY/session). shell=true for pipes/built-ins; uses cwd.",
 		promptSnippet: "Run one-shot binaries directly with structured output",
 		promptGuidelines: [
-			"Use terminal_run for direct binaries (e.g. cmd: \"git\", args: [\"status\"]), not to wrap shell chains in powershell.exe -Command or bash -c: use bash (or terminal_exec when you need maxOutputBytes) for shell syntax and persistent UTF-8 sessions. Pass cwd instead of Set-Location/cd.",
+			"Use terminal_run for direct binaries (e.g. cmd: \"git\", args: [\"status\"]), not to wrap shell chains in powershell.exe -Command or bash -c: use bash (or terminal_exec when you need maxOutputBytes) for shell syntax and persistent sessions. Pass cwd instead of Set-Location/cd.",
 		],
 		namespace: TERMINAL_NAMESPACE,
 		annotations: ANNOTATION_EXEC,

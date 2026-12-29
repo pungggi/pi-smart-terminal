@@ -166,6 +166,7 @@ describe("registerTerminalTools (exposure model)", () => {
 		expect(TERMINAL_NAMESPACE.description).toMatch(/start.*wait.*stop/);
 		expect(TERMINAL_NAMESPACE.instructions).toContain("bash/terminal_exec");
 		expect(TERMINAL_NAMESPACE.instructions).toContain("terminal_run");
+		expect(TERMINAL_NAMESPACE.instructions).toContain("bash -c");
 	});
 
 	it("guides models to use bash/terminal_exec for shell chains instead of terminal_run wrappers", () => {
@@ -175,6 +176,7 @@ describe("registerTerminalTools (exposure model)", () => {
 		expect(guidelines).toContain("bash -c");
 		expect(guidelines).toContain("terminal_exec");
 		expect(guidelines).toContain("cwd");
+		expect(guidelines).not.toContain("UTF-8");
 	});
 
 	it("declares an outputSchema on every tool", () => {
